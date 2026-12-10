@@ -11,7 +11,7 @@ function load(t,{config,previewUrl,urlError}={}){
  vm.runInNewContext(fs.readFileSync(filename,'utf8'),{exports,__dirname:extensionDist(t),console:Object.assign(Object.create(console),{info(){},warn(){},error(){},log(){}}),process,Buffer,URL,setTimeout,clearTimeout,setInterval,clearInterval,
   require:Object.assign(name=>name in stubs?stubs[name]:req(name),{cache:req.cache}),
   Editor:{Project:{path:project},Panel:{has:async()=>false,open:async()=>true,focus:async()=>true,close:async()=>{},openBeside:async()=>true},
-   Message:{broadcast(){},request:async(channel,message)=>{requests.push(channel+'/'+message);if(channel==='preview'&&message==='query-preview-url'){if(urlError)throw Error(urlError);return previewUrl;}return undefined;}}}});
+   Message:{addBroadcastListener(){},removeBroadcastListener(){},broadcast(){},request:async(channel,message)=>{requests.push(channel+'/'+message);if(channel==='preview'&&message==='query-preview-url'){if(urlError)throw Error(urlError);return previewUrl;}return undefined;}}}});
  exports.load();t.after(()=>exports.unload());
  return {exports,requests};
 }

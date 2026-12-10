@@ -6,8 +6,8 @@ export interface RuntimeComponent { id:string; type:string; script:string; enabl
 export interface RuntimeOwner { uuid:string; name:string; path:string; components:Array<{type:string;script:string}>; }
 export interface RuntimeDetail extends RuntimeNode { prefab:AssetReference|null; prefabFileId:string; assets?:AssetReference[]; owner?:RuntimeOwner|null; position:unknown; rotation:unknown; scale:unknown; components:RuntimeComponent[]; componentsLimited:boolean; }
 export interface Snapshot { digest?:string; unchanged?:boolean; picks?:number; hovered?:string; revealHover?:boolean; highlightMessage?:string; sessionId:string; picking:boolean; selected:string; nodes:RuntimeNode[]; candidates:RuntimeNode[]; candidateCount:number; detail:RuntimeDetail|null; offset:number; total:number; scanLimitReached:boolean; undoCount?:number; ancestors?:string[]; }
-export type Method='snapshot'|'select'|'pick'|'close'|'hover'|'edit'|'undo'|'read'|'print'|'destroy'|'capture'|'captureCancel'|'renderSnapshot'|'hierarchy'|'inspect'|'layout';
-export type Query='hierarchy'|'inspect'|'layout';
+export type Method='snapshot'|'select'|'pick'|'close'|'hover'|'edit'|'undo'|'read'|'print'|'destroy'|'capture'|'captureCancel'|'renderSnapshot'|'hierarchy'|'inspect'|'layout'|'locate';
+export type Query='hierarchy'|'inspect'|'layout'|'locate';
 export interface Frame { id:string; name:string; url:string; }
 export interface InspectorTransport { frames():Promise<Frame[]>; call(id:string,method:Method,args:unknown[]):Promise<unknown>; }
 export interface HubOptions { contains:string; offset:number; link:boolean; collapsed:string[]; components:string[]; }

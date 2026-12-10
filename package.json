@@ -1,6 +1,6 @@
 {
   "name": "cocos-git-desk",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "package_version": 2,
   "title": "i18n:cocos-git-desk.title",
   "description": "Git for Cocos Creator projects and submodules, with a scoped MCP (Git, editor tools, runtime inspector) for AI clients",
@@ -290,6 +290,36 @@
         "methods": [
           "runtimeInspectorCall"
         ]
+      },
+      "open-file-folder": {
+        "methods": [
+          "openFileFolder"
+        ]
+      },
+      "delete-files": {
+        "methods": [
+          "deleteFiles"
+        ]
+      },
+      "debug-preview-clear-console": {
+        "methods": [
+          "debugPreviewClearConsole"
+        ]
+      },
+      "debug-preview-screenshot": {
+        "methods": [
+          "debugPreviewScreenshot"
+        ]
+      },
+      "debug-preview-page-toolbar": {
+        "methods": [
+          "debugPreviewPageToolbar"
+        ]
+      },
+      "debug-preview-page-toolbar-action": {
+        "methods": [
+          "debugPreviewPageToolbarAction"
+        ]
       }
     },
     "toolbar": {
@@ -297,7 +327,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node scripts/generate-operation-schema.cjs && tsc -p tsconfig.json && node scripts/stamp-module-revisions.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --require ./tests/env.cjs --require ./tests/zh.cjs --test tests/*.test.cjs browser-debug/tests/*.test.cjs",
     "test:en": "node --test tests/i18n-english.test.cjs",

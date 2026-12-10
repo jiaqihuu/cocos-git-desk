@@ -4,7 +4,13 @@
     "description": "Enable the project preview observer (page bridge) in the embedded debug preview when the task needs runtime evidence. The choice is saved per machine/project and restored on reload. No source writes.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -20,7 +26,13 @@
     "description": "Save the observer choice OFF for this machine/project and remove current observers from the page.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -33,10 +45,23 @@
   },
   {
     "name": "browser_debug_connect",
-    "description": "Report the embedded preview connection, capture buffer and saved observer preference without changing anything.",
+    "timeoutClass": "inspect",
+    "description": "Read-only. Without arguments: report the current (default embedded) preview connection, capture buffer and saved observer preference without changing anything. Opt-in external preview: profile lists that Git Desk-launched browser (launch record, loopback port, page targets); it never attaches and never changes the current session. Attaching a page and switching the current session change shared routing for every client, so they live in browser_debug_sessions (action attach / select), which is not read-only.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "profile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "External preview profile name: default or e.g. second (separate browser profile and port, for a second account). Lowercase letters, digits and hyphens."
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -55,6 +80,11 @@
       "properties": {
         "compareDisk": {
           "type": "boolean"
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -69,7 +99,8 @@
   },
   {
     "name": "browser_debug_hierarchy",
-    "description": "Query bounded Cocos nodes with button/blocker states through the project bridge (needs browser_debug_enable). Text is opt-in; EditBox subtrees never expose text. Coordinates do not prove clickability.",
+    "timeoutClass": "inspect",
+    "description": "Deprecated: use runtime_inspector_hierarchy (node tree) and runtime_inspector_locate (button/blocker state) instead.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -92,6 +123,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 500
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -106,7 +142,8 @@
   },
   {
     "name": "browser_debug_inspect_node",
-    "description": "Inspect a node through the project bridge using uuid and sessionId from a fresh browser_debug_hierarchy; stale sessions are rejected. Only known UI fields are returned.",
+    "timeoutClass": "inspect",
+    "description": "Deprecated: use runtime_inspector_inspect with a sessionId from runtime_inspector_hierarchy instead.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -122,6 +159,11 @@
         },
         "includeText": {
           "type": "boolean"
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [
@@ -142,7 +184,13 @@
     "description": "Read root UI layers and network connection/request counts without fetching server data or account information.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -151,7 +199,8 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
-    }
+    },
+    "timeoutClass": "inspect"
   },
   {
     "name": "browser_debug_timeline",
@@ -168,6 +217,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 1000
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -178,14 +232,21 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
-    }
+    },
+    "timeoutClass": "inspect"
   },
   {
     "name": "browser_debug_ui_list",
     "description": "List the UI views registered with the game (numeric view id uiid, name = last prefab path segment, prefab path, bundle, layer, whether currently open). Preview only; needs browser_debug_enable. Use before ui_open/ui_close.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -194,7 +255,8 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
-    }
+    },
+    "timeoutClass": "inspect"
   },
   {
     "name": "browser_debug_ui_open",
@@ -214,6 +276,11 @@
         },
         "args": {
           "type": "object"
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -241,6 +308,11 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 1000000
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -263,6 +335,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 32
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -321,6 +398,11 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 10000
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [
@@ -341,7 +423,13 @@
     "description": "List registered preview mocks with hit counts.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -350,7 +438,8 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
-    }
+    },
+    "timeoutClass": "inspect"
   },
   {
     "name": "browser_debug_mock_clear",
@@ -369,6 +458,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 300
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -386,7 +480,13 @@
     "description": "Current-frame render statistics from the running game: fps, frame time, draw calls, instances, triangles and node count (what the engine profiler shows). Sample several times for a trend.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -395,7 +495,8 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
-    }
+    },
+    "timeoutClass": "inspect"
   },
   {
     "name": "browser_debug_capture_bodies",
@@ -405,6 +506,11 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [
@@ -416,6 +522,285 @@
       "readOnlyHint": false,
       "destructiveHint": false,
       "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_click",
+    "description": "Click a node by uuid or path, or a point in CSS pixels. A node must be active, on screen, uncovered and interactable. Use force only after verifying the target and the covering layer. Requires a reported environment allowed by bridge.testEnvironments.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_type",
+    "description": "Type test data into a preview EditBox by uuid or path. clear defaults to true. submit optionally sends Enter. Never use account credentials. Requires a reported environment allowed by bridge.testEnvironments.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "clear": {
+          "type": "boolean"
+        },
+        "submit": {
+          "type": "boolean"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_scroll",
+    "description": "Send real mouse-wheel input at a node or CSS pixel coordinates. Set a nonzero deltaX or deltaY. Positive deltaY scrolls down. Requires a reported environment allowed by bridge.testEnvironments.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "deltaX": {
+          "type": "number",
+          "minimum": -5000,
+          "maximum": 5000
+        },
+        "deltaY": {
+          "type": "number",
+          "minimum": -5000,
+          "maximum": 5000
+        },
+        "steps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_drag",
+    "description": "Drag from a node or CSS pixel position to another node, position or relative offset. Optional steps, holdMs and durationMs control the gesture. Requires a reported environment allowed by bridge.testEnvironments.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "object",
+          "description": "Start point: {uuid} or {path} (from runtime_inspector_hierarchy; the node centre) or {x,y} in page CSS pixels.",
+          "properties": {
+            "uuid": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "x": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 20000
+            },
+            "y": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 20000
+            }
+          },
+          "additionalProperties": false
+        },
+        "to": {
+          "type": "object",
+          "description": "End point: {uuid} or {path} (the node centre), {x,y} in page CSS pixels, or {dx,dy} relative to the start (|dx|,|dy| <= 5000).",
+          "properties": {
+            "uuid": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "x": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 20000
+            },
+            "y": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 20000
+            },
+            "dx": {
+              "type": "number",
+              "minimum": -5000,
+              "maximum": 5000
+            },
+            "dy": {
+              "type": "number",
+              "minimum": -5000,
+              "maximum": 5000
+            }
+          },
+          "additionalProperties": false
+        },
+        "steps": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 60
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000
+        },
+        "holdMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
       "openWorldHint": false
     }
   }

@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
-const methods=new Set(['snapshot','select','pick','hover','edit','undo','read','print','destroy','close','capture','captureCancel','renderSnapshot','hierarchy','inspect','layout']);
+const methods=new Set(['snapshot','select','pick','hover','edit','undo','read','print','destroy','close','capture','captureCancel','renderSnapshot','hierarchy','inspect','layout','locate']);
 const runtime=fs.readFileSync(path.join(__dirname,'inspector-runtime.js'),'utf8');
 const render=fs.readFileSync(path.join(__dirname,'inspector-render.js'),'utf8');
 const factory=source=>`(()=>{const module={exports:{}};${source}\nreturn module.exports;})()`;

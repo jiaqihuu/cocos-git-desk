@@ -1,6 +1,7 @@
 [
   {
     "name": "runtime_inspector_hierarchy",
+    "timeoutClass": "inspect",
     "description": "Read the live Cocos node tree of the embedded debug preview (requires the Creator debug preview panel). Bounded page: contains filters by node path, activeOnly hides inactive subtrees. Returns sessionId for follow-up calls; truncated/scanLimitReached mark coverage gaps.",
     "inputSchema": {
       "type": "object",
@@ -21,6 +22,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 500
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -35,7 +41,8 @@
   },
   {
     "name": "runtime_inspector_layout",
-    "description": "Flattened UI layout of the running game for design comparison: every node with a UITransform as x, y, width, height in design pixels with a top-left origin, plus anchor, scale, opacity, font size, color, sprite frame and (opt-in) label text. root limits to a subtree (node uuid), contains filters by path; activeOnly defaults to true. Needs the embedded debug preview.",
+    "timeoutClass": "inspect",
+    "description": "Flattened UI layout of the running game for design comparison (design): every node with a UITransform as x, y, width, height in design pixels with a top-left origin, plus anchor, scale, opacity, font size, color, sprite frame and (opt-in) label text. root limits to a subtree (node uuid), contains filters by path; activeOnly defaults to true. Needs the embedded debug preview.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -63,6 +70,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 1000
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -77,7 +89,7 @@
   },
   {
     "name": "runtime_inspector_layout_compare",
-    "description": "Compare the running UI with design measurements: pass design boxes (name, x, y, width, height in the design canvas with a top-left origin, optional text, fontSize, color) taken from the design tool, and get per-element deltas against the live layout (dx, dy, dw, dh, text/fontSize/color matches), elements off tolerance, and what is unmatched on either side. scale/offsetX/offsetY convert the design canvas to the game design resolution; root/contains narrow the runtime side. Names are matched exactly, then case-insensitively, then by unique containment; duplicates pick the nearest node.",
+    "description": "Compare the running UI with design measurements: pass design boxes (name, x, y, width, height in the design canvas with a top-left origin, optional text, fontSize, color) taken from design, and get per-element deltas against the live layout (dx, dy, dw, dh, text/fontSize/color matches), elements off tolerance, and what is unmatched on either side. scale/offsetX/offsetY convert the design canvas to the game design resolution; root/contains narrow the runtime side. Names are matched exactly, then case-insensitively, then by unique containment; duplicates pick the nearest node. Or check nonOverlap between exact node UUIDs or unique full paths against one layout, without a design. Supply the inspector sessionId from hierarchy. A truncated scan, ambiguous match, stale session or nearly touching result is unknown. Limit root to a verified host when comparing nodes of one view. These are world axis-aligned bounds, not a pixel or occlusion test.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -122,11 +134,147 @@
         },
         "ignoreCase": {
           "type": "boolean"
+        },
+        "nonOverlap": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "allOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "left": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "uuid": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          }
+                        },
+                        "required": [
+                          "uuid"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1000
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "right": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "uuid": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          }
+                        },
+                        "required": [
+                          "uuid"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1000
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "left",
+                  "right"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Inspector sessionId from the hierarchy that supplied the targets. Missing or changed means unknown."
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
-      "required": [
-        "design"
-      ],
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "design"
+          ]
+        },
+        {
+          "required": [
+            "nonOverlap"
+          ]
+        }
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "runtime_inspector_locate",
+    "timeoutClass": "inspect",
+    "description": "Where a running node is on the preview page and whether a click would reach it: CSS-pixel rect and centre, in-viewport flag, the node on top when something covers it, Button/Toggle state and EditBox state (password boxes report length only) and scrollView: the nearest ScrollView/PageView at or above the node with its content offset (null when none). uuid or path from runtime_inspector_hierarchy.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "required": [],
       "additionalProperties": false
     },
     "annotations": {
@@ -138,7 +286,8 @@
   },
   {
     "name": "runtime_inspector_inspect",
-    "description": "Read one live node: transform, prefab source, referenced assets, owning view and components with their fields (same data as the Runtime Properties panel). uuid and sessionId come from runtime_inspector_hierarchy; a reloaded page rejects stale sessions. componentId narrows to one component; all includes private fields. A password EditBox (and its text label) never returns its content, only the length; its inputFlag cannot be edited.",
+    "timeoutClass": "inspect",
+    "description": "Read one live node: transform, prefab source, referenced assets, owning view and components with their fields (same data as the runtime properties panel). uuid and sessionId come from runtime_inspector_hierarchy; a reloaded page rejects stale sessions. componentId narrows to one component; all includes private fields. A password EditBox (and its text label) never returns its content, only the length; its inputFlag cannot be edited.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -157,8 +306,23 @@
           "minLength": 1,
           "maxLength": 64
         },
+        "fieldPaths": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "description": "With componentId, read bounded own data fields such as settings.volume. Getters are never invoked."
+        },
         "all": {
           "type": "boolean"
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [
@@ -189,6 +353,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [
@@ -224,6 +393,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [
@@ -241,10 +415,17 @@
   },
   {
     "name": "runtime_inspector_status",
+    "timeoutClass": "inspect",
     "description": "Self-check of the debug tooling in one call: embedded preview binding, observer preference, collector hub (frame, session, node count, selection, pick/link switches), which Git Desk panels exist, what each open inspector surface currently renders (rows, names, selected node, component blocks, messages), and the extension's recent failures. Works without a preview; use it before asking a person to look at the editor.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -257,7 +438,7 @@
   },
   {
     "name": "browser_debug_export",
-    "description": "Save one local evidence package under the debug output directory (agent-settings.json debug.outputDir, default ~/.cocos-git-desk/<projectId>/exports) with identity, UI states, merged timeline, pending requests and optional screenshot (default true). Refuses mixed page sessions. Screenshots may contain personal data. Captured request/response bodies, console text and WebSocket payloads are not included.",
+    "description": "Save a local evidence package for the selected preview session. Review exported content for sensitive data before sharing it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -266,6 +447,16 @@
         },
         "compareDisk": {
           "type": "boolean"
+        },
+        "checkpointId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -289,6 +480,11 @@
         },
         "includeExistingConsole": {
           "type": "boolean"
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -303,10 +499,17 @@
   },
   {
     "name": "browser_debug_status",
+    "timeoutClass": "inspect",
     "description": "Show preview connection, capture target, buffer range, dropped-event count and the observer preference.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -318,7 +521,79 @@
     }
   },
   {
+    "name": "browser_debug_sessions",
+    "description": "List preview sessions and the active session. Attach an eligible target from a locally launched browser, select a session, or detach an external preview. Independent sessions keep separate capture data and checkpoints.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "attach",
+            "select",
+            "detach"
+          ],
+          "description": "Default list."
+        },
+        "profile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "attach only: external preview profile name, default \"default\" (or the profile in previewSession). Lowercase letters, digits and hyphens."
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "description": "attach only: CDP page target id from browser_debug_connect {profile} (eligible:true)."
+        },
+        "select": {
+          "type": "boolean",
+          "description": "attach only: also make external:<profile> the current session. Default false."
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Session for select or detach: embedded or external:<profile>. For attach it may name external:<profile> instead of profile."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_launch_external",
+    "description": "Start (or report, if already running) a local Chrome/Edge for the project preview with a named profile, so a second account can stay signed in separately. Uses a per-project profile directory and a remote debugging port bound to 127.0.0.1 only; never --disable-web-security. Writes a launch record that browser_debug_sessions attach requires, then lists page targets. If a browser is already on the port without a valid launch record (an older toolbar button or a manual start), reports launchedByGitDesk:false with no eligible targets; close that browser and launch again to attach. Does not attach, does not change the current session and does not sign in.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Profile name, default \"default\" (the toolbar external browser). Use e.g. second for another account."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "browser_debug_events",
+    "timeoutClass": "inspect",
     "description": "Read a bounded page of captured events. By default returns the latest matches; use nextSinceId from the previous result to continue. Set latest=false with sinceId=0 to read from the oldest retained event. Reports buffer gaps.",
     "inputSchema": {
       "type": "object",
@@ -350,6 +625,11 @@
         "query": {
           "type": "string",
           "maxLength": 200
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -364,6 +644,7 @@
   },
   {
     "name": "browser_debug_summary",
+    "timeoutClass": "inspect",
     "description": "Summarize captured event categories, levels and recent errors since an event ID without dumping all logs.",
     "inputSchema": {
       "type": "object",
@@ -371,6 +652,11 @@
         "sinceId": {
           "type": "integer",
           "minimum": 0
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [],
@@ -393,11 +679,47 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 120
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [
         "label"
       ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_reload",
+    "description": "Reload the selected preview and wait for navigation and debugger reconnection. clearHttpCache clears its HTTP cache while preserving cookies and account storage.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 30000,
+          "description": "Default 15000."
+        },
+        "clearHttpCache": {
+          "type": "boolean",
+          "description": "Default false. Clear only the bound preview HTTP cache before reload; preserve cookies, localStorage and login data."
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "additionalProperties": false
     },
     "annotations": {
@@ -421,6 +743,11 @@
           "type": "integer",
           "minimum": 100,
           "maximum": 15000
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [
@@ -456,6 +783,11 @@
         "afterEndId": {
           "type": "integer",
           "minimum": 0
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
         }
       },
       "required": [
@@ -477,7 +809,13 @@
     "description": "Save the observer preference OFF, remove observers and stop the capture. Buffered events remain readable until the next start or the preview panel closes.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -485,6 +823,252 @@
       "readOnlyHint": false,
       "destructiveHint": false,
       "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_screenshot",
+    "timeoutClass": "inspect",
+    "description": "Capture the running preview or a node identified by uuid or path. Returns a local image path. For a node crop, includeFull also saves the original image.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "padding": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 200
+        },
+        "includeFull": {
+          "type": "boolean",
+          "description": "For a node crop, also save the same full screenshot used to produce the crop."
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "runtime_inspector_trace",
+    "description": "Resolve a live node, its owning ancestor scripts, prefab and directly referenced assets to project source locations. Requires a fresh uuid/sessionId from hierarchy; rejects page changes. No component business values or game actions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 30
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "uuid",
+        "sessionId"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_checkpoint",
+    "description": "Record a bounded in-memory checkpoint of the current preview identity, UI/network observations and both event cursors. Does not start capture or observers; enable those explicitly when authorized. Keeps at most eight checkpoints, invalidated by page/capture changes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "label"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_evidence",
+    "description": "Read normalized metadata evidence and state changes since a checkpoint, or a bounded recent window. Returns independent bridge/browser cursors, gaps and exact source-local request grouping; does not infer cross-source causality. Never captures bodies, console text or screenshots.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "checkpointId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "afterSequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "afterEventId": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 100
+        },
+        "compareDisk": {
+          "type": "boolean",
+          "default": false
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_scenario_run",
+    "description": "Validate or run an inline preview scenario or a JSON file relative to debug-scenarios/. Use dryRun to validate before interacting with a page. For a running scenario continue with browser_debug_scenario_status using the returned runId.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 200,
+          "description": "JSON path under debug-scenarios/, for example settings.json."
+        },
+        "scenario": {
+          "type": "object",
+          "description": "Inline scenario (schemaVersion 1), up to 16 KB; larger ones go in a file."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "Validate and list steps only; the page is not touched."
+        },
+        "stopOnFail": {
+          "type": "boolean",
+          "description": "Default true: skip the remaining steps after the first failure."
+        },
+        "screenshotOnFail": {
+          "type": "boolean",
+          "description": "Default true: save a full screenshot when a step fails."
+        },
+        "wait": {
+          "type": "boolean",
+          "description": "Default true: wait up to waitMs for the result. false returns {runId, status:\"running\"} at once (same as waitMs 0)."
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 110000,
+          "description": "How long this call waits for the run to finish, 0-110000 ms (default 110000). A run still going returns its runId; continue with browser_debug_scenario_status."
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_debug_scenario_status",
+    "description": "Read preview scenario progress and results by runId, or use the active or most recent run. waitMs can long-poll for completion without changing the page.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "runId returned by browser_debug_scenario_run. Omit for the running run, else the latest."
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 110000,
+          "description": "Long-poll: wait up to this many ms for a running scenario to finish (default 5000, max 110000)."
+        },
+        "previewSession": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preview session, either embedded or external:<profile>. Omit to use the current session."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
       "openWorldHint": false
     }
   }

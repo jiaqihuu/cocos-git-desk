@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-const {parseSerialized,diffSerialized,decompressUuid,collectReferences}=require('../dist/prefab-diff');
+const {parseSerialized,diffSerialized,decompressUuid,collectReferences,clearedReferences}=require('../dist/prefab-diff');
 const {compressUuid}=require('../dist/creator-tools');
 const node=(name,parent,children,components,prefab,extra={})=>({__type__:'cc.Node',_name:name,_parent:parent,_children:children,_components:components,_prefab:prefab,_id:'',_active:true,...extra});
 const info=(root,fileId,asset='pf-1')=>({__type__:'cc.PrefabInfo',root:{__id__:root},asset:{__uuid__:asset},fileId});
@@ -59,9 +59,9 @@ test('removed nodes, limits, prefab overrides and parsing errors',()=>{
  assert.deepEqual(collectReferences([left(),right()]),{uuids:['aaaa','pf-1','bbbb'],types:['6a3b2cRsAt1Yk3f8sdf9sK']});
 });
 test('compressed script class ids decompress back to the asset uuid',()=>{
- const uuid='5f2d9c1a-8b3e-4c7d-9a6f-0e1b2c3d4e5f';
+ const uuid='a073e4f2-9c57-41c5-a3bd-89862760784e';
  assert.equal(compressUuid(uuid).length,23);assert.equal(compressUuid(uuid,true).length,22);assert.equal(decompressUuid(compressUuid(uuid)),uuid);assert.equal(decompressUuid(compressUuid(uuid,true)),uuid);
- assert.equal(compressUuid(uuid,true),'5f'+Buffer.from('2d9c1a8b3e4c7d9a6f0e1b2c3d4e5f','hex').toString('base64'),'the short form is plain base64 of the remaining bytes');
+ assert.equal(compressUuid(uuid,true),'a0'+Buffer.from('73e4f29c5741c5a3bd89862760784e','hex').toString('base64'),'the short form is plain base64 of the remaining bytes');
  assert.equal(decompressUuid('cc.Sprite'),null);assert.equal(decompressUuid('zz'),null);assert.equal(decompressUuid('86cefAWukVE77lEwgfFdYeD'),'86cef016-ba45-44ef-b944-c207c5758783','a real component class id from TournamentDetailsView.prefab (UIButton.ts)');
 });
 
@@ -90,4 +90,56 @@ test('components mounted on a prefab instance are compared, added and removed li
  assert.deepEqual(added.components,[{kind:'added',node:'main/islands/[childfile]',type:'cc.Label'}]);
  const unnamed=diffSerialized(sceneWithInstance(),sceneWithInstance({speed:45}));
  assert.deepEqual(unnamed.properties.map(p=>[p.node,p.component]),[['main/','625844CvzxKWaRjNjPuFJ84']],'without asset labels the path and type stay raw but the change is still found');
+});
+// Instance roots as Creator writes them: no _name and no _id, one PrefabInfo fileId for every instance of a prefab (it
+// is the fileId of that prefab's root), and a PrefabInstance fileId of their own.
+function hostWith(places,plain=[]){
+ const o=[{__type__:'cc.Prefab',data:{__id__:1}},{__type__:'cc.Node',_name:'Host',_parent:null,_children:[],_components:[],_prefab:{__id__:2},_id:''},{__type__:'cc.PrefabInfo',root:{__id__:1},asset:{__id__:0},fileId:'hostfile',instance:null}];
+ const parents={},add=(name,parent,fileId)=>{const id=o.length;o.push({__type__:'cc.Node',_name:name,_parent:{__id__:parent},_children:[],_components:[],_prefab:{__id__:id+1},_id:''},{__type__:'cc.PrefabInfo',root:{__id__:1},asset:{__id__:0},fileId,instance:null});o[parent]._children.push({__id__:id});return id;};
+ for(const name of ['A','B','C','D'])parents[name]=add(name,1,'file'+name);
+ for(const {where,name,fileId} of plain)add(name,parents[where],fileId);
+ for(const {where,inst,x=0,asset='q-uuid',shared='qroot'} of places){
+  const id=o.length;
+  o.push({__type__:'cc.Node',_objFlags:0,_parent:{__id__:parents[where]},_prefab:{__id__:id+1},__editorExtras__:{}},
+   {__type__:'cc.PrefabInfo',root:{__id__:id},asset:{__uuid__:asset,__expectedType__:'cc.Prefab'},fileId:shared,instance:{__id__:id+2},targetOverrides:null},
+   {__type__:'cc.PrefabInstance',fileId:inst,prefabRootNode:{__id__:1},mountedChildren:[],mountedComponents:[],propertyOverrides:[{__id__:id+3}],removedComponents:[]},
+   {__type__:'CCPropertyOverrideInfo',targetInfo:{__id__:id+4},propertyPath:['position'],value:{__type__:'cc.Vec3',x,y:0,z:0}},
+   {__type__:'cc.TargetInfo',localID:[shared]});
+  o[parents[where]]._children.push({__id__:id});
+ }
+ return o;
+}
+const named={labelAsset:uuid=>({'q-uuid':'x/Q.prefab'})[uuid]};
+test('instances of one prefab are told apart by their own instance id, not by the id they share',()=>{
+ const replaced=diffSerialized(hostWith([{where:'A',inst:'i1',x:1},{where:'B',inst:'i2',x:2}]),hostWith([{where:'B',inst:'i2',x:2},{where:'C',inst:'i3',x:9}]),named);
+ assert.deepEqual(replaced.nodes,[{kind:'added',path:'Host/C/Q'},{kind:'removed',path:'Host/A/Q'}],'one instance deleted and another added is not a move');assert.deepEqual(replaced.properties,[]);
+ const moved=diffSerialized(hostWith([{where:'A',inst:'i1',x:1},{where:'B',inst:'i2',x:2}]),hostWith([{where:'C',inst:'i1',x:1},{where:'D',inst:'i2',x:2}]),named);
+ assert.deepEqual(moved.nodes,[{kind:'moved',path:'Host/C/Q',from:'Host/A/Q'},{kind:'moved',path:'Host/D/Q',from:'Host/B/Q'}]);assert.deepEqual(moved.properties,[],'each instance is compared with itself');
+});
+test('a node made into a prefab is still the same node',()=>{
+ const made=diffSerialized(hostWith([],[{where:'A',name:'gold',fileId:'goldfile'}]),hostWith([{where:'A',inst:'i9',shared:'goldfile'}]),named);
+ assert.deepEqual(made.nodes,[{kind:'renamed',path:'Host/A/Q',from:'Host/A/gold'}]);
+ const other=diffSerialized(hostWith([],[{where:'A',name:'gold',fileId:'goldfile'}]),hostWith([{where:'B',inst:'i9',shared:'elsewhere'}]),named);
+ assert.deepEqual(other.nodes,[{kind:'added',path:'Host/B/Q'},{kind:'removed',path:'Host/A/gold'}]);
+});
+function referring(){return [
+ {__type__:'cc.Prefab',data:{__id__:1}},
+ node('Root',null,[{__id__:2}],[{__id__:4}],{__id__:6}),
+ node('Bg',{__id__:1},[],[{__id__:3}],{__id__:7}),
+ {__type__:'cc.Sprite',node:{__id__:2}},
+ {__type__:'Mail',node:{__id__:1},received:{__id__:2},icon:{__id__:3},items:[{__id__:2},{__id__:3}],events:[{__id__:5}],unset:null,frame:{__uuid__:'aaaa'},count:3},
+ {__type__:'cc.ClickEvent',target:{__id__:2},handler:'go'},
+ info(1,'rootfile'),info(2,'bgfile')];}
+test('references a newer version of the file holds as null are found, unless a target override carries them',()=>{
+ const before=referring(),after=referring();
+ after[4].received=null;after[4].icon=null;after[4].items=[null,{__id__:3}];after[5].target=null;after[4].frame=null;after[4].count=0;
+ const found=clearedReferences(before,after);
+ assert.equal(found.total,4,'asset references and plain values are not node references');
+ assert.deepEqual(found.items,[{node:'Root',component:'Mail',property:'received',was:'node:Root/Bg'},{node:'Root',component:'Mail',property:'icon',was:'component:Root/Bg#cc.Sprite'},{node:'Root',component:'Mail',property:'items.0',was:'node:Root/Bg'},{node:'Root',component:'Mail',property:'events.0.target',was:'node:Root/Bg'}]);
+ // A reference into a nested prefab instance is stored as a target override, with the property itself null.
+ const carried=[...after,{__type__:'cc.TargetOverrideInfo',source:{__id__:4},sourceInfo:null,propertyPath:['received'],target:{__id__:2},targetInfo:null},{__type__:'cc.TargetOverrideInfo',source:{__id__:4},sourceInfo:null,propertyPath:['items','0'],target:{__id__:2},targetInfo:null}];
+ assert.deepEqual(clearedReferences(before,carried).items.map(item=>item.property),['icon','events.0.target']);
+ assert.equal(clearedReferences(before,referring()).total,0);
+ const few=clearedReferences(before,after,2);assert.equal(few.items.length,2);assert.equal(few.total,4);
+ const renamed=referring();renamed[1]._name='Other';renamed[4].received=null;const moved=clearedReferences(before,renamed);assert.equal(moved.total,0);assert.equal(moved.comparedComponents,0);assert.equal(moved.unmatchedComponents,2,'the moved owners were not compared');
 });

@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { canApplyIndexPlan, contextSelection, workingRows, filterWorkingRows, reconcileSelection, selectVisible, selectedPaths, selectedWholeFiles } = require('../dist/worklist');
+const { canApplyIndexPlan, contextSelection, workingRows, filterWorkingRows, reconcileSelection, selectVisible, selectedDiscardPaths, selectedPaths, selectedWholeFiles } = require('../dist/worklist');
 
 const file = (path, status = ' M', extra = {}) => ({ path, index: status[0], worktree: status[1], conflict: false, submodule: false, ...extra });
 const filter = extra => ({ text: '', area: 'all', status: 'all', kind: 'all', ...extra });
@@ -218,4 +218,24 @@ test('selected whole files excludes conflicts, pointers even if allowed, and sta
     const rows = workingRows([file('child', ' M', { submodule: true }), file('conflict', 'UU', { conflict: true }), file('ok.ts', ' M')], true);
     const selected = new Set([...keys(rows), 'worktree:absent']);
     assert.deepEqual(selectedWholeFiles(rows, selected), ['ok.ts']);
+});
+
+test('whole-file discard excludes untracked and unsupported selections without changing staging', () => {
+    const rows = workingRows([file('modified.ts'), file('deleted.ts', ' D'), file('new.ts', '??'),
+        file('renamed.ts', 'RM', { oldPath: 'old.ts' }), file('child', ' M', { submodule: true }),
+        file('pkg/.gitattributes'), file('staged-only.ts', 'A ')], true);
+    const selected = new Set(rows.map(row => row.key));
+    assert.deepEqual(selectedDiscardPaths(rows, selected), ['modified.ts', 'deleted.ts']);
+    assert.deepEqual(selectedDiscardPaths(rows, new Set(['worktree:new.ts'])), []);
+    assert.deepEqual(selectedPaths(rows, new Set(['worktree:new.ts']), 'worktree'), ['new.ts']);
+});
+
+test('delete covers selected changed files still on disk, once per file, never conflicts, pointers or deletions', () => {
+    const { selectedDeletePaths } = require('../dist/worklist');
+    const rows = workingRows([file('new.py', '??'), file('both.ts', 'MM'), file('gone.ts', ' D'), file('staged-gone.ts', 'D '), file('added.ts', 'A '),
+        file('child', ' M', { submodule: true }), file('conflict', 'UU', { conflict: true })], true);
+    const all = new Set(rows.map(row => row.key));
+    assert.deepEqual(selectedDeletePaths(rows, all), ['new.py', 'both.ts', 'added.ts']);
+    assert.deepEqual(selectedDeletePaths(rows, new Set(['worktree:new.py'])), ['new.py']);
+    assert.deepEqual(selectedDeletePaths(rows, new Set(['worktree:gone.ts', 'index:staged-gone.ts'])), []);
 });

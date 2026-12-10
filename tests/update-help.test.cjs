@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),path=require('node:path'),vm=require('node:vm');
 const {createRequire}=require('node:module');
-const {emptyDiffSide,sameDisplayedDiff,updateFailureHelp}=require('../dist/update-help');
+const {emptyDiffSide,sameDisplayedDiff,updateFailureHelp,updateRecoveryState}=require('../dist/update-help');
 const {SelectedFileObserver}=require('../dist/file-observer');
 
 test('missing or zero-byte sides hide symmetrically, while notices/images/whitespace remain visible',()=>{
@@ -23,11 +23,25 @@ test('failure guidance routes divergence/stash/auth/network/unknown cases withou
     assert.match(help('LFS filter failed').title,/依赖/);
     assert.match(help('unexpected exit 143').steps,/原因不明/);
 });
+test('a diverged repository that Git Desk could not sync points at the overlap and Fork, or at the local files in the way',()=>{
+    const row=detail=>updateFailureHelp({id:'.',status:'failed',phase:'已分叉，未自动同步',detail});
+    const overlap=row('本地 dev 与 origin/dev 已分叉：本地提交与远端新提交修改了相同文件：a.prefab');
+    assert.equal(overlap.action,'sync');assert.match(overlap.title,/本地独有提交/);assert.match(overlap.steps,/Fork/);assert.match(overlap.steps,/同一问题单/);
+    const dirty=row('本地 dev 与 origin/dev 已分叉：远端更新的文件（含资源的 .meta 配对）在工作区或暂存区有未提交改动：a.ts');
+    assert.equal(dirty.action,'working');assert.match(dirty.steps,/不会覆盖/);
+    for(const changed of ['检查后 HEAD 或分支已变化，未处理；请重新预览。','检查后远端跟踪引用已变化，未处理；请重新预览。','同步期间仓库发生变化，未移动分支；请重新预览。']){const h=row('本地 dev 与 origin/dev 已分叉：'+changed);assert.equal(h.action,'repreview',changed);assert.doesNotMatch(h.steps,/本地独有提交需要/);}
+    const signed=row('本地 dev 与 origin/dev 已分叉：已配置 commit.gpgsign=true；重放提交无法重新签名。');assert.match(signed.title,/签名/);
+    // The standalone fast-forward refusal keeps its old guidance.
+    assert.equal(updateFailureHelp({id:'.',status:'failed',phase:'未更新',detail:'原因：本地 dev 与 origin/dev 已分叉，无法快进'}).title,'本地与远端无法直接快进');
+});
 test('selected file observer catches save and atomic replacement, releases old directories and closes',async t=>{
+    await fs.mkdir(path.resolve(__dirname,'../.cache'),{recursive:true});
     const dir=await fs.mkdtemp(path.resolve(__dirname,'../.cache/observe-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
     const file=path.join(dir,'selected.txt');await fs.writeFile(file,'old');let events=0;const observer=new SelectedFileObserver(()=>events++);t.after(()=>observer.close());observer.setFile(file);assert.equal(observer.active,true);
-    const waitFor=async previous=>{for(let n=0;n<250&&events===previous;n++)await new Promise(r=>setTimeout(r,20));assert(events>previous);};
-    await fs.writeFile(file,'new');await waitFor(0);const saved=events;
+    // macOS starts a new directory watch asynchronously. Keep saving during startup
+    // so an event emitted before subscription does not make this native-I/O test flaky.
+    const waitFor=async(previous,save)=>{for(let n=0;n<250&&events===previous;n++){if(save&&n%10===0)await save();await new Promise(r=>setTimeout(r,20));}assert(events>previous);};
+    await waitFor(0,()=>fs.writeFile(file,'new'));const saved=events;
     const replacement=path.join(dir,'temp');await fs.writeFile(replacement,'replacement');await fs.rename(replacement,file);await waitFor(saved);
     observer.close();assert.equal(observer.active,false);await new Promise(r=>setTimeout(r,30));const closed=events;await fs.writeFile(file,'after close');await new Promise(r=>setTimeout(r,40));assert.equal(events,closed);
 });
@@ -106,9 +120,9 @@ test('saved-file events use a scoped refresh while focus promotion retains a ful
  await f.c.refreshFromDisk(true);assert.deepEqual(f.refreshCalls()[2],[false,true,undefined]);
 });
 
-test('stale preview guidance provides an explicit repreview action without automatic writes', () => {
+test('stale preview guidance offers a repreview that asks again whenever risk or the repository list changed', () => {
     const h = updateFailureHelp({id:'.',status:'failed',phase:'更新前中止',detail:'仓库 .：预览后本地状态变化（暂存区条目）'});
-    assert.equal(h.action, 'repreview'); assert.match(h.steps, /只生成新预览/); assert.match(h.steps, /其他 Git 操作/);
+    assert.equal(h.action, 'repreview'); assert.match(h.steps, /新风险或仓库列表变了会弹框/); assert.match(h.steps, /gitdesk\.updateConfirm always/); assert.match(h.steps, /其他 Git 操作/);
 });
 test('repreview assistance reads fresh state and forces confirmation instead of executing', async () => {
     const f = await panelFixture(); let prepared, selected = 0;
@@ -127,4 +141,52 @@ test('recovery preview always shows confirmation even when repeat updates were p
         warningPreferences:{confirmedUpdate:()=>true,read:()=>[]}, executePlan:async()=>executes++, renderPlanWarnings(){},error(e){throw e;}});
     await f.c.prepareWorktreeOperation({repo:'.',version:'fresh',action:'updateAll'}, undefined, true);
     assert.equal(executes,0); assert.equal(f.c.el('modal').hidden,false); assert.equal(f.c.plan.token,'new');
+});
+
+test('recovery uses the retained stash SHA even when the stash order changed', async()=>{
+ const f=await panelFixture(); const oid='a'.repeat(40); let selected;
+ f.c.repoId='.'; f.c.selectRepo=async()=>{}; f.c.setMode=async mode=>{f.c.mode=mode;};
+ f.c.stashes=[{ref:'stash@{0}',sha:'b'.repeat(40)},{ref:'stash@{2}',sha:oid}]; f.c.selectStash=async s=>{selected=s;};
+ f.set({repositories:[{id:'.',initialized:true}],task:null});
+ await f.c.inspectUpdateFailure({id:'.',detail:'临时 stash '+oid+' 已保留'},'stash');
+ assert.equal(selected.ref,'stash@{2}');
+ await assert.rejects(f.c.inspectUpdateFailure({id:'.',stashOid:'f'.repeat(40)},'stash'),/不在当前列表/);
+});
+test('merge recovery refuses a changed upstream and opens a pinned preview with explicit confirmation',async()=>{
+ const f=await panelFixture(),head='a'.repeat(40),upstream='b'.repeat(40),trackingRef='refs/remotes/origin/dev';
+ const row={id:'.',branch:'dev',mergeAlternative:{head,upstream,trackingRef}};
+ let upstreamHead='c'.repeat(40),preview;
+ f.c.repoId='.';f.c.selectRepo=async()=>{f.c.details={repo:{id:'.',head,branch:'dev',version:'v1',operation:''}};};
+ f.c.setMode=async()=>f.set({state:'ready',relation:'diverged',branch:'dev',head,upstreamRef:trackingRef,upstreamHead});
+ f.c.prepareWorktreeOperation=async(...args)=>{preview=args;};
+ const snapshot={repositories:[{id:'.',initialized:true}],task:null};
+ f.set(snapshot);await assert.rejects(f.c.inspectUpdateFailure(row,'merge'),/分支或上游已变化/);assert.equal(preview,undefined);
+ upstreamHead=upstream;f.set(snapshot);await f.c.inspectUpdateFailure(row,'merge');
+ assert.equal(preview[0].action,'merge');assert.equal(preview[0].revision,upstream);assert.equal(preview[2],true);
+});
+
+test('recovery guide requires live matching branch, head and exact backup; zero conflicts still needs review',()=>{
+ const row={id:'tools',head:'updated',branch:'main',stashOid:'saved',phase:'已快进，待恢复本地改动',detail:'Index was not unstashed.'};
+ const repo={head:'updated',branch:'main',operation:'',files:[{path:'a.py',conflict:true},{path:'b.md',conflict:true}]};
+ assert.equal(updateFailureHelp(row).action,'recover');
+ assert.deepEqual(updateRecoveryState(row,repo,true).conflicts,['a.py','b.md']);
+ assert.equal(updateRecoveryState(row,repo,true).blocked,'');
+ assert.match(updateRecoveryState(row,{...repo,files:[]},true).title,/核对恢复结果/);
+ assert.match(updateRecoveryState(row,repo,false).blocked,/备份/);
+ assert.match(updateRecoveryState(row,{...repo,head:'different'},true).blocked,/变化/);
+ assert.match(updateRecoveryState(row,{...repo,operation:'rebase-merge'},true).blocked,/Git 操作/);
+ assert.equal(sameDisplayedDiff({before:{},after:{},patch:'',conflict:{version:'v'}},{before:{},after:{},patch:'',conflict:{version:'v',recovery:{stashOid:'saved'}}}),false);
+});
+
+test('guided recovery rereads state before opening conflicts and also supports index-only restoration failures',async()=>{
+ const f=await panelFixture(); f.c.repoId='.'; f.c.selectRepo=async()=>{}; f.c.setMode=async()=>{};
+ let shown=[],renders=0; f.c.showDiff=async(...args)=>shown.push(args); f.c.renderUpdateRecovery=()=>renders++;
+ f.c.details={repo:{id:'.',files:[{path:'a.py',conflict:true}]}};
+ f.set({repositories:[{id:'.',initialized:true}],task:null});
+ const row={id:'.',stashOid:'saved'};
+ await f.c.inspectUpdateFailure(row,'recover'); assert.deepEqual(shown,[['a.py','conflict']]);
+ assert.equal(f.c.updateRecoveryRow,row);
+ f.c.details.repo.files=[];
+ await f.c.inspectUpdateFailure(row,'recover'); assert.equal(renders,1);
+ await assert.rejects(f.c.inspectUpdateFailure({id:'.'},'recover'),/备份编号/);
 });

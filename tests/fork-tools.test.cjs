@@ -6,8 +6,9 @@ const { execFileSync } = require('node:child_process');
 const { previewForkTool, executeForkTool } = require('../dist/fork-tools');
 const { GitDesk } = require('../dist/git');
 const git = (cwd, ...args) => execFileSync('git', ['-c','protocol.file.allow=always',...args], { cwd, encoding:'utf8', stdio:['ignore','pipe','pipe'] }).trim();
-const runner = async (cwd,args,allowed=[0]) => {
-    try { return { stdout:execFileSync('git',['-c','protocol.file.allow=always',...args],{cwd,stdio:['ignore','pipe','pipe']}) }; }
+const runner = async (cwd,args,allowed=[0],options={}) => {
+    const env=options.indexFile?{...process.env,GIT_INDEX_FILE:options.indexFile}:process.env;
+    try { return { stdout:execFileSync('git',['-c','protocol.file.allow=always',...args],{cwd,env,stdio:['ignore','pipe','pipe']}) }; }
     catch(error) { if(allowed.includes(error.status))return { stdout:error.stdout };throw error; }
 };
 async function fixture(t) {
@@ -45,6 +46,41 @@ test('clean variant removes ordinary untracked content and preserves ignored and
     const independent=path.join(f.repo,'nested');await fs.mkdir(independent);git(independent,'init');
     const p=await preview(f,'forkResetDev');await execute(f,p);
     await assert.rejects(fs.access(path.join(f.repo,'remove.txt')),/ENOENT/);assert.equal(await fs.readFile(path.join(f.repo,'ignored.txt'),'utf8'),'keep');await fs.access(path.join(independent,'.git'));
+});
+
+const backups=repo=>git(repo,'for-each-ref','--format=%(refname)','refs/git-desk/backup/').split('\n').filter(Boolean);
+const show=(repo,ref,file)=>git(repo,'show',ref+':'+file);
+
+test('forced sync keeps the old HEAD, local commits, staged and disk content, and cleaned files as backup refs',async t=>{
+    const f=await fixture(t);
+    await fs.writeFile(path.join(f.repo,'file.txt'),'local commit\n');git(f.repo,'commit','-am','local only');const local=git(f.repo,'rev-parse','HEAD');
+    await fs.writeFile(path.join(f.repo,'staged.txt'),'staged\n');git(f.repo,'add','staged.txt');
+    await fs.writeFile(path.join(f.repo,'file.txt'),'dirty\n');await fs.writeFile(path.join(f.repo,'remove.txt'),'remove');
+    await fs.writeFile(path.join(f.repo,'.git/info/exclude'),'ignored.txt\n');await fs.writeFile(path.join(f.repo,'ignored.txt'),'keep');
+    const p=await preview(f,'forkResetDev');await execute(f,p);
+    assert.equal(git(f.repo,'rev-parse','HEAD'),git(f.repo,'rev-parse','server/release'));
+    await assert.rejects(fs.access(path.join(f.repo,'remove.txt')),/ENOENT/);
+    const refs=backups(f.repo),base=refs[0].replace(/\/[^/]+$/,'');
+    assert.match(base,/^refs\/git-desk\/backup\/fork-\d{14}-[0-9a-f]{6}\/root$/);
+    assert.deepEqual(refs.map(ref=>ref.slice(base.length+1)).sort(),['head','index','worktree']);
+    assert.equal(git(f.repo,'rev-parse',base+'/head'),local);
+    assert.equal(show(f.repo,base+'/index','staged.txt'),'staged');
+    assert.equal(show(f.repo,base+'/worktree','file.txt'),'dirty');assert.equal(show(f.repo,base+'/worktree','remove.txt'),'remove');assert.equal(show(f.repo,base+'/worktree','staged.txt'),'staged');
+    assert.throws(()=>show(f.repo,base+'/worktree','ignored.txt'));
+    assert.equal(git(f.repo,'rev-parse',base+'/worktree^'),local);
+    // 恢复方法与说明一致。
+    git(f.repo,'checkout',base+'/worktree','--','remove.txt');assert.equal(await fs.readFile(path.join(f.repo,'remove.txt'),'utf8'),'remove');
+});
+
+test('the preserve variant backs up tracked edits only, a switch backs up nothing, and only the newest five syncs are kept',async t=>{
+    const f=await fixture(t);
+    await fs.writeFile(path.join(f.repo,'file.txt'),'dirty\n');await fs.writeFile(path.join(f.repo,'untracked.txt'),'keep');
+    await execute(f,await preview(f,'forkResetPreferred'));
+    let refs=backups(f.repo);assert.deepEqual(refs.map(ref=>ref.split('/').pop()).sort(),['head','worktree']);
+    const worktree=refs.find(ref=>ref.endsWith('/worktree'));assert.equal(show(f.repo,worktree,'file.txt'),'dirty');assert.throws(()=>show(f.repo,worktree,'untracked.txt'));
+    git(f.repo,'branch','feature');await execute(f,await preview(f,'forkSmartGit','feature'));assert.equal(backups(f.repo).length,refs.length);
+    for(let i=0;i<6;i++){await fs.writeFile(path.join(f.repo,'file.txt'),'edit '+i+'\n');await execute(f,await preview(f,'forkResetPreferred','release'));}
+    const stamps=new Set(backups(f.repo).map(ref=>ref.split('/')[3]));assert.equal(stamps.size,5);
 });
 
 test('switch uses an explicit non-dev branch, retains untracked files, and does not reset local history',async t=>{
@@ -87,7 +123,7 @@ test('native project reset operates initialized submodules without project helpe
     const p=await desk.prepare({repo:'lib',version:child.version,action:'forkResetDev',branch:'release'});
     assert.equal(p.repositories.length,2);assert.ok(p.paths.includes('lib/remove.txt'));
     desk.execute(p.token);
-    for(let i=0;i<1500&&desk.task().status==='running';i++)await new Promise(r=>setTimeout(r,100));
+    for(let i=0;i<150&&desk.task().status==='running';i++)await new Promise(r=>setTimeout(r,100));
     assert.equal(desk.task().status,'success',desk.task().log);
     assert.equal(await fs.readFile(path.join(f.repo,'file.txt'),'utf8'),'base\n');assert.equal(await fs.readFile(path.join(f.repo,'lib/file.txt'),'utf8'),'base\n');
     await assert.rejects(fs.access(path.join(f.repo,'lib/remove.txt')),/ENOENT/);

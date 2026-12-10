@@ -371,3 +371,24 @@ test('mutating the request or public preview cannot redirect a confirmed upstrea
     assert.equal(config(repo, 'branch.dev.remote'), undefined); assert.equal(config(repo, 'branch.dev.merge'), undefined);
     assert.deepEqual(await state(repo), before); noHostChanges(calls);
 });
+
+test('submodule with a separate git directory manages the upstream of its checked-out branch', async t => {
+    const { repo, base, desk, calls } = await fixture(t);
+    const child = path.join(base, 'child');
+    git(base, 'clone', repo, child);
+    git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', child, 'modules/part');
+    git(repo, 'commit', '-m', 'module');
+    const module = path.join(repo, 'modules/part');
+    git(module, 'switch', '-c', 'topic');
+    // %(worktreepath) reports the submodule's git directory for its main worktree.
+    assert.notEqual(git(module, 'for-each-ref', '--format=%(worktreepath)', 'refs/heads/topic'), '');
+    const branch = (await desk.details('modules/part')).branches.find(item => item.name === 'topic');
+    assert.equal(await fs.realpath(branch.worktree), await fs.realpath(module));
+    const snapshot = await desk.snapshot(true);
+    const version = snapshot.repositories.find(item => item.id === 'modules/part').version;
+    const preview = await desk.prepare({ repo: 'modules/part', version, action: 'setUpstream', ...request(module, 'topic', 'refs/remotes/origin/dev') });
+    const result = await finish(desk, preview);
+    assert.equal(result.status, 'success', result.log);
+    assert.equal(config(module, 'branch.topic.remote'), 'origin'); assert.equal(config(module, 'branch.topic.merge'), 'refs/heads/dev');
+    noHostChanges(calls);
+});

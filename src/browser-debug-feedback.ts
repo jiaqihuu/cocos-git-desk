@@ -1,10 +1,11 @@
 import { t } from './i18n';
-
 export class BrowserDebugFeedback {
     private pending = false;
     private disposed = false;
     private timer?: ReturnType<typeof setTimeout>;
     constructor(private show: (message: string, pending: boolean, failed: boolean) => void) {}
+    /** True while an action runs; run() ignores a second action until then. */
+    get busy(): boolean { return this.pending; }
     async run(label: string, work: () => Promise<string>): Promise<void> {
         if (this.pending || this.disposed) return;
         this.pending = true;
@@ -28,13 +29,15 @@ export class BrowserDebugFeedback {
 }
 
 // A status element that closes by itself once an action settles: a success after a short read, a failure
-// after a longer one. Hovering keeps it open and leaving restarts the countdown; pending progress stays.
+// after a longer one. Hovering holds it a little longer and leaving restarts the countdown, but it always closes:
+// in Creator's top toolbar the popover overlaps a docked panel, and the pointerleave that ended an indefinite
+// hover pause never arrived, so the toast stayed up for good. Pending progress stays until the action settles.
 export class TransientNotice {
     private timer?: ReturnType<typeof setTimeout>;
     private delay = 0;
-    private readonly enter = () => this.cancel();
+    private readonly enter = () => { if (!this.element.hidden && this.delay) this.schedule(Math.max(this.delay, this.hoverMs), false); };
     private readonly leave = () => { if (!this.element.hidden && this.delay) this.schedule(this.delay); };
-    constructor(private element: HTMLElement, private successMs = 3000, private failureMs = 10000) {
+    constructor(private element: HTMLElement, private successMs = 3000, private failureMs = 10000, private hoverMs = 8000) {
         element.addEventListener('pointerenter', this.enter);
         element.addEventListener('pointerleave', this.leave);
     }
@@ -44,15 +47,21 @@ export class TransientNotice {
         if (pending) { this.cancel(); this.delay = 0; } else this.schedule(failed ? this.failureMs : this.successMs);
     }
     hide(): void { this.cancel(); this.delay = 0; this.element.hidden = true; }
+    /** Closes the notice too: a toolbar that Creator re-mounts on the same element must not leave a toast with no timer. */
     dispose(): void {
-        this.cancel();
+        this.hide();
         this.element.removeEventListener('pointerenter', this.enter);
         this.element.removeEventListener('pointerleave', this.leave);
     }
-    private schedule(ms: number): void {
-        this.cancel();
-        this.delay = ms;
-        this.timer = setTimeout(() => { this.timer = undefined; this.delay = 0; this.element.hidden = true; }, ms);
+    // The page's own timers, not Node's: Creator loads this module with Node integration in the renderer.
+    private timers(): { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout } {
+        const view = (this.element as { ownerDocument?: Document | null }).ownerDocument?.defaultView;
+        return view && typeof view.setTimeout === 'function' ? view as unknown as { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout } : globalThis;
     }
-    private cancel(): void { if (this.timer !== undefined) { clearTimeout(this.timer); this.timer = undefined; } }
+    private schedule(ms: number, remember = true): void {
+        this.cancel();
+        if (remember) this.delay = ms;
+        this.timer = this.timers().setTimeout(() => { this.timer = undefined; this.delay = 0; this.element.hidden = true; }, ms);
+    }
+    private cancel(): void { if (this.timer !== undefined) { this.timers().clearTimeout(this.timer); this.timer = undefined; } }
 }

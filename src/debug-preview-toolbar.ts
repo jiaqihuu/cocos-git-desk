@@ -27,7 +27,9 @@ export function ready(this:Toolbar):void {
         gitButton.disabled=pending;
         gitButton.setAttribute('aria-busy',String(pending));
         button.setAttribute('aria-busy',String(pending));
-        notice.show(message,pending,failed);
+        // A successful open is visible in the editor. Reserve the popover for errors and long waits.
+        if(failed||(pending&&message===t('panel.feedback.waiting')))notice.show(message,pending,failed);
+        else notice.hide();
     });
     const open=()=>void feedback.run(t('panel.toolbar.openingPreview'),async()=>{
         const reply=await Editor.Message.request<Reply<string>>('cocos-git-desk','debug-preview-open');

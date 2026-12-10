@@ -46,7 +46,15 @@ function isResult(value: unknown): value is Task {
             row && typeof row === 'object' && typeof row.id === 'string' && typeof row.phase === 'string'
             && typeof row.detail === 'string' && ['queued', 'running', 'success', 'failed', 'skipped'].includes(row.status)
             && (row.branch === undefined || typeof row.branch === 'string') && (row.head === undefined || typeof row.head === 'string')
-            && (row.phaseId === undefined || typeof row.phaseId === 'string') && (row.codes === undefined || (Array.isArray(row.codes) && row.codes.every((code: unknown) => typeof code === 'string'))))
+            && (row.phaseId === undefined || typeof row.phaseId === 'string') && (row.codes === undefined || (Array.isArray(row.codes) && row.codes.every((code: unknown) => typeof code === 'string')))
+            && (row.stashOid === undefined || typeof row.stashOid === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.stashOid))
+            && (row.mergeAlternative === undefined || row.mergeAlternative && typeof row.mergeAlternative === 'object'
+                && [row.mergeAlternative.head, row.mergeAlternative.upstream].every(v => typeof v === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v))
+                && typeof row.mergeAlternative.trackingRef === 'string' && row.mergeAlternative.trackingRef.startsWith('refs/remotes/'))
+            && (row.report === undefined || typeof row.report === 'string' && row.report.length <= 8000)
+            && (row.conflicts === undefined || row.conflicts && typeof row.conflicts === 'object' && Array.isArray(row.conflicts.files)
+                && row.conflicts.files.length > 0 && row.conflicts.files.length <= 200 && row.conflicts.files.every((name: unknown) => typeof name === 'string' && name.length > 0 && name.length <= 4096)
+                && [row.conflicts.head, row.conflicts.upstream].every(v => typeof v === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v))))
         && (task.kind === undefined || task.kind === 'updateAll');
 }
 

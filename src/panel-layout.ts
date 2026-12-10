@@ -49,10 +49,10 @@ export class PanelLayout {
         this.read();
         this.viewerToolsMarker = app.ownerDocument.createComment('viewer-tools');
         app.querySelector('#viewer-tools')!.before(this.viewerToolsMarker);
-        for (const id of ['remote', 'fetch', 'update-all', 'pull', 'push', 'scope-reviews-open', 'project-update-open', 'toggle-log', 'compact-commit-toggle']) {
+        for (const id of ['compact-commit-toggle']) {
             const element = app.querySelector<HTMLElement>('#' + id)!;
             const marker = app.ownerDocument.createComment('toolbar-' + id);
-            const target = app.querySelector<HTMLElement>(id === 'remote' ? '#toolbar-remote-target' : '#toolbar-read-target')!;
+            const target = app.querySelector<HTMLElement>('#toolbar-read-target')!;
             element.before(marker); this.overflow.set(element, { marker, target });
         }
         for (const key of keys) {
@@ -163,12 +163,11 @@ export class PanelLayout {
 
     private responsive(width: number, height: number): void {
         const compact = width < 1000, stacked = width < 600;
-        const singleRemote = this.app.querySelector<HTMLSelectElement>('#remote')!.options.length === 1;
         const root = this.app.getRootNode();
         const focused = root instanceof ShadowRoot ? root.activeElement : this.app.ownerDocument.activeElement;
         let movedFocus = false;
         for (const [element, { marker, target }] of this.overflow) {
-            const inMenu = (compact && (stacked || ['remote', 'fetch'].includes(element.id))) || (element.id === 'remote' && singleRemote);
+            const inMenu = stacked;
             const move = inMenu ? element.parentElement !== target : marker.nextSibling !== element;
             if (!move) continue;
             if (focused instanceof HTMLElement && element.contains(focused)) {
@@ -215,8 +214,7 @@ export class PanelLayout {
         repoToggle.setAttribute('aria-expanded', String(repositoriesExpanded));
         setTooltipTitle(repoToggle, repositoriesExpanded ? t('panel.html.repo-toggle.aria') : t('panel.layout.expandRepositories'));
         repoToggle.setAttribute('aria-label', tooltipTitle(repoToggle));
-        this.app.querySelector<HTMLElement>('#toolbar-overflow')!.hidden = !compact && !singleRemote;
-        this.app.querySelector<HTMLElement>('#toolbar-read-target')!.hidden = !compact;
+        this.app.querySelector<HTMLElement>('#toolbar-read-target')!.hidden = !stacked;
         this.style('--gd-popup-width', Math.max(160, Math.min(320, width - 16)));
         this.style('--gd-menu-height', Math.max(100, height - 100));
         this.style('--gd-repository-drawer-width', Math.min(width - 24, this.sizes.repositories ?? 180));

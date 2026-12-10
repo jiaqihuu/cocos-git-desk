@@ -2,7 +2,7 @@ import { BrowserDebugFeedback, TransientNotice } from './browser-debug-feedback'
 import { t } from './i18n';
 import { localizeElement } from './panel-i18n';
 import { LatestRead } from './latest-read';
-import { PanelTooltips, tooltipTitle, setTooltipTitle } from './panel-tooltips';
+import { PanelTooltips, tooltipTitle, setTooltipTitle, setRichTooltip } from './panel-tooltips';
 import { ReflogEntry, ReflogPage } from './types';
 import { reflogSources } from './reflog';
 import { FileRevision } from './types';
@@ -12,6 +12,7 @@ import type { RemoteCheckResult } from './types';
 import { AutoFetchSchedule } from './remote-refresh';
 import fs from 'fs';
 import path from 'path';
+import { PANEL_ONLY_MESSAGES, PANEL_SESSION_FILE, PANEL_SESSION_KEY } from './panel-session';
 import { Action, Branch, ChangedFile, Commit, CommitDetails, CommitDraft, CompareQuery, Comparison, ConflictView, DiffRequest, FileBlame, FileContent, FileDiff, HistoryPage, HistoryQuery, OperationRequest, Plan, Reply, RepoDetails, Snapshot, Stash, SyncDirection, SyncPage, SyncQuery, Task } from './types';
 import { layoutGraph } from './graph';
 import { HISTORY_VIRTUAL_THRESHOLD, HistoryViewport } from './history-viewport';
@@ -21,17 +22,19 @@ import { DIFF_VIRTUAL_THRESHOLD, DiffViewport, DiffViewportRow } from './diff-vi
 import type { PatchLine } from './types';
 import { renderActionIcons, decorateAction, setActionLabel, setActionHint } from './panel-icons';
 import { SelectedFileObserver } from './file-observer';
-import { emptyDiffSide, sameDisplayedDiff, updateFailureHelp, HelpAction } from './update-help';
+import { emptyDiffSide, sameDisplayedDiff, updateFailureHelp, updateRecoveryState, HelpAction } from './update-help';
 import type { RepositoryUpdate } from './types';
-import { canRepeatUpdate, groupPlanWarnings, WarningPreferences } from './panel-warnings';
+import { canRepeatUpdate, groupPlanWarnings, sameUpdateScope, warningMemory, WarningPreferences } from './panel-warnings';
 import { updateResultTime, updateResultForDisplay, updateResultCounts } from './update-results';
+import { projectUpdateHint, projectUpdateView } from './update-hint';
 import { forkToolNames, ForkToolAction } from './fork-tools';
 import { contextSelection } from './worklist';
 import { branchAtRequest, headState } from './branch-actions';
 import { TagEntry, TagPage } from './types';
 import { TreePage, MergeState } from './types';
 import type { EditorFileResult } from './editor-files';
-import { canApplyIndexPlan, filterWorkingRows, reconcileSelection, selectedPaths, selectedWholeFiles, selectVisible, WorkingFilter, WorkingRow, workingRows } from './worklist';
+import { trashFailureText, TrashResult } from './file-trash';
+import { canApplyIndexPlan, filterWorkingRows, reconcileSelection, selectedDeletePaths, selectedDiscardPaths, selectedPaths, selectedWholeFiles, selectVisible, WorkingFilter, WorkingRow, workingRows } from './worklist';
 
 const PACKAGE = 'cocos-git-desk';
 const FILE_PAGE_SIZE = 200;
@@ -81,7 +84,13 @@ class EditorPreparationRequestError extends Error {
     constructor(message: string, readonly worktreeChange: boolean) { super(message); }
 }
 
+// 会改仓库的消息附上本扩展这次启用时写下的会话号（见 main.ts 的 panelOnly）；每次现读，扩展重载后不用重开面板。
+function panelSession(): string {
+    try { return fs.readFileSync(path.resolve(__dirname, '..', PANEL_SESSION_FILE), 'utf8'); } catch { return ''; }
+}
+
 async function request<T>(method: string, ...args: unknown[]): Promise<T> {
+    if (PANEL_ONLY_MESSAGES.includes(method)) args = [...args, { [PANEL_SESSION_KEY]: panelSession() }];
     const response = await Editor.Message.request<Reply<T>>(PACKAGE, method, ...args);
     if (!response || !response.ok) {
         if (response && response.code === 'EDITOR_PREPARATION_REQUIRED' && typeof response.worktreeChange === 'boolean') throw new EditorPreparationRequestError(response.error, response.worktreeChange);
@@ -240,7 +249,7 @@ class Controller {
         if (id === 'log-dialog') this.toggleLog(false);
         else if (id === 'project-update-progress') this.closeProjectUpdate();
         else if (id === 'scope-review-modal' && !this.planning) {
-            ++this.scopeReviewEpoch; this.scopeReview = undefined; this.el(id).hidden = true; this.updateButtons(); this.el('scope-reviews-open').focus();
+            ++this.scopeReviewEpoch; this.scopeReview = undefined; this.el(id).hidden = true; this.updateButtons(); this.app.querySelector<HTMLElement>('#more-menu > summary')?.focus();
             void this.guard(() => this.showPendingScopeReview());
         } else if ((id === 'modal' || id === 'amend-modal') && !this.busy && !this.planning) this.cancelDialog();
     }
@@ -300,6 +309,9 @@ class Controller {
     private epoch = 0;
     private diffEpoch = 0;
     private busy = false;
+    /** 整体更新排在正在运行的 Git 任务之后：任务结束、界面刷新后弹出确认框（不自动执行）。 */
+    private queuedUpdate = false;
+    private runningTask: Task | null | undefined;
     private refreshing = false;
     private closed = false;
     private browserDebugFeedback?: BrowserDebugFeedback;
@@ -504,10 +516,11 @@ class Controller {
         const runDebug = (label: string, method: string, ...args: unknown[]) => this.browserDebugFeedback!.run(label, () => request<string>(method, ...args));
         this.on('browser-debug-open', () => runDebug(t('panel.debug.openingEmbedded'), 'debug-preview-open'));
         this.on('browser-debug-external', () => runDebug(t('panel.debug.openingExternal'), 'browser-debug-external'));
-        this.on('browser-debug-codex', () => runDebug(t('panel.debug.configuringClient'), 'browser-debug-connect-codex'));
         this.on('browser-debug-enable', () => runDebug(t('panel.debug.enabling'), 'browser-debug-set-enabled', true));
         this.on('browser-debug-disable', () => runDebug(t('panel.debug.disabling'), 'browser-debug-set-enabled', false));
+        this.on('browser-debug-codex', () => runDebug(t('panel.debug.configuringClient'), 'browser-debug-connect-codex'));
         this.on('discard-files', () => this.runFileAction('discardFiles'));
+        this.on('file-menu-delete', () => this.trashFiles());
         this.on('stage', () => this.runFileAction('stage'));
         this.on('unstage', () => this.runFileAction('unstage'));
         this.on('file-menu-submodule', async () => {
@@ -531,6 +544,7 @@ class Controller {
         this.on('file-page-next', () => this.changeFilePage(1));
         this.on('file-menu-open', () => this.navigateFile('open'));
         this.on('file-menu-reveal', () => this.navigateFile('reveal'));
+        this.on('file-menu-folder', () => this.openFileFolder());
         this.on('file-menu-copy', () => this.copyFilePath());
         this.on('file-menu-left', () => this.pinFile('left'));
         this.on('file-menu-right', () => this.pinFile('right'));
@@ -570,7 +584,11 @@ class Controller {
         for (const side of ['left', 'right'] as const) this.on('file-compare-open-' + side, async () => {
             const source = side === 'left' ? this.fileCompareLeft : this.fileCompareRight;
             const name = side === 'right' && (this.currentFile?.area === 'worktree-compare' || this.currentFile?.area === 'index-compare') ? this.currentFile.path : source?.path;
-            if (name && !this.busy && !this.planning && !this.diffLoading) await request('reveal', this.repoId, name, 'open');
+            if (!name || this.busy || this.planning || this.diffLoading) return;
+            try {
+                const result = await request<EditorFileResult>('reveal', this.repoId, name, 'open');
+                if (!this.closed && !result.openRequested) this.error(t('panel.actions.openUnavailable') + (result.reason || t('panel.fileMenu.openUnconfirmed')));
+            } catch (error) { if (!this.closed) this.error(error); }
         });
         const doc = this.app.ownerDocument;
         doc.addEventListener('pointerdown', this.menuOutside, { capture: true, signal: this.listenerScope?.signal });
@@ -609,22 +627,43 @@ class Controller {
         });
         this.on('project-update-open', () => this.toggleProjectUpdate());
         this.on('scope-reviews-open', () => this.openScopeReviews());
+        this.on('repo-info', () => {
+            if (!this.details || this.busy || this.planning || !this.el('modal').hidden || !this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden) return;
+            return this.setMode('sync');
+        });
         this.el('scope-review-select').addEventListener('change', () => { void this.guard(() => this.loadScopeReview()); }, { signal: this.listenerScope?.signal });
         this.el('scope-review-ack').addEventListener('change', () => this.updateScopeReviewButtons(), { signal: this.listenerScope?.signal });
         this.on('scope-review-approve', () => this.decideScopeReview(true));
         this.on('scope-review-reject', () => this.decideScopeReview(false));
-        this.on('scope-review-close', () => { if (!this.planning) { ++this.scopeReviewEpoch; this.scopeReview = undefined; this.el('scope-review-modal').hidden = true; this.updateButtons(); void this.guard(() => this.showPendingScopeReview()); } });
+        this.on('scope-review-close', () => this.dismissModal('scope-review-modal'));
         this.el('project-update-close').addEventListener('click', event => {
             event.preventDefault(); event.stopPropagation();
             this.closeProjectUpdate();
         }, { signal: this.listenerScope?.signal });
+        this.el('project-update-reset').addEventListener('click', event => {
+            event.preventDefault(); event.stopPropagation();
+            const button = this.el<HTMLButtonElement>('project-update-reset');
+            const done = this.warningPreferences.resetUpdate();
+            button.textContent = done ? t('panel.actions.resetOk') : t('panel.actions.resetFailed'); button.disabled = done;
+            this.el('status').textContent = done ? t('panel.actions.updateReset') : t('panel.actions.updateResetFailed');
+        }, { signal: this.listenerScope?.signal });
         this.on('update-all', () => {
+            if (this.busy && !this.planning) {
+                if (!this.queuedUpdate && !this.updateQueueable()) return;
+                this.queuedUpdate = !this.queuedUpdate;
+                this.el('status').textContent = this.queuedUpdate ? t('panel.actions.updateQueued') : t('panel.actions.updateDequeued');
+                this.updateButtons(); return;
+            }
             if (this.details) return this.prepareWorktreeOperation({ repo: this.repoId, version: this.details.repo.version, action: 'updateAll' });
         });
         for (const [id, action] of Object.entries({ 'fork-reset-preferred': 'forkResetPreferred', 'fork-smart-git': 'forkSmartGit', 'fork-reset-dev': 'forkResetDev' } as const)) this.on(id, () => {
             if (this.details) this.openProjectTool(action);
         });
-        for (const [id, action] of Object.entries({ fetch: 'fetch', 'fetch-all': 'fetchAll', pull: 'pull', push: 'push', commit: 'commit', sync: 'syncSubmodules', lfs: 'lfsFetch' })) this.on(id, () => this.prepare(action as Action));
+        for (const [id, action] of Object.entries({ fetch: 'fetch', 'fetch-all': 'fetchAll', pull: 'pull', commit: 'commit', sync: 'syncSubmodules', lfs: 'lfsFetch' })) this.on(id, () => this.prepare(action as Action));
+        // With an upstream, push replays unpushed commits onto a newer remote tip; the first push still sets the upstream.
+        this.on('push', () => this.preparePush());
+        // Shown only after syncPush refused local submodule pointer commits; the plan still needs its own confirmation.
+        this.on('sync-push-pointers', () => this.syncPointerOfferValid() ? this.prepare('syncPush', undefined, true) : this.hideSyncPointerOffer());
         this.el('manage-reflog').hidden = false;
         this.on('manage-reflog', async () => {
             const box = this.el('reflog-workspace'); box.hidden = !box.hidden;
@@ -804,6 +843,8 @@ class Controller {
         this.on('conflict-reload', () => {
             if (this.currentFile?.area === 'conflict' && !this.busy && !this.planning && !this.diffLoading) return this.showDiff(this.currentFile.path, 'conflict');
         });
+        this.on('conflict-stage2', () => this.prepareConflictSide(2));
+        this.on('conflict-stage3', () => this.prepareConflictSide(3));
         this.on('conflict-resolve', () => this.prepare('resolveConflict'));
         this.el('filter').addEventListener('input', () => {
             if (this.mode === 'working' && (this.busy || this.planning || !this.details || !this.el('modal').hidden || (!this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden))) { this.el<HTMLInputElement>('filter').value = this.workingFilter.text; return; }
@@ -865,6 +906,10 @@ class Controller {
             const commit=this.commitDetails,sequence=this.inspectEpoch;
             if(commit && this.details && !this.inspectLoading)return this.prepareWorktreeOperation({repo:this.repoId,version:this.details.repo.version,action:'merge',revision:commit.sha},()=>sequence===this.inspectEpoch);
         });
+        this.on('commit-cherry-pick',()=>{
+            const commit=this.commitDetails,sequence=this.inspectEpoch;
+            if(commit && this.details && !this.inspectLoading)return this.prepareWorktreeOperation({repo:this.repoId,version:this.details.repo.version,action:'cherryPick',revision:commit.sha,mainline:commit.parents.length>1?1:undefined},()=>sequence===this.inspectEpoch);
+        });
         this.on('merge-abort-preview',()=>{
             const state=this.mergeView,epoch=this.mergeEpoch;
             if(state?.canAbort && state.abortVersion)return this.prepareWorktreeOperation({repo:this.repoId,version:state.repoVersion,action:'abortMerge',mergeVersion:state.abortVersion},()=>epoch===this.mergeEpoch);
@@ -899,7 +944,8 @@ class Controller {
         });
     }
 
-    private async executePlan(plan: Plan): Promise<void> {
+    // immediate：没弹确认框、预览后马上执行（已确认过的常规整体更新），后台可沿用预览时读到的仓库状态。
+    private async executePlan(plan: Plan, immediate = false): Promise<void> {
         if (this.closed || this.busy) return;
         if (this.pendingWarnings?.token === plan.token) {
             this.warningPreferences.acknowledge(this.pendingWarnings.action, this.pendingWarnings.warnings);
@@ -910,7 +956,7 @@ class Controller {
         // Lock before IPC dispatch, including the time before a task id is returned.
         this.planning = true; this.busy = true; this.updateButtons();
         try {
-            const task = await request<Task>('execute', plan.token);
+            const task = await request<Task>('execute', plan.token, immediate);
             if (this.closed) return;
             if (epoch === this.epoch && repo === this.repoId) {
                 this.selected.clear(); this.selectionEpoch++; this.selectedLines.clear();
@@ -921,7 +967,7 @@ class Controller {
         } catch (error) {
             if (!this.closed) {
                 this.busy = true;
-                this.error(t('panel.resultUnconfirmed', { error: error instanceof Error ? error.message : String(error) }));
+                this.error(t('panel.actions.unknownResult') + (error instanceof Error ? error.message : String(error)) + t('panel.actions.unknownResultNext'));
             }
         } finally {
             this.planning = wasPlanning;
@@ -1024,7 +1070,7 @@ class Controller {
             if (!saved || typeof saved.message !== 'string' || typeof saved.version !== 'string' || !saved.version) throw new Error(t('panel.draft.versionMismatch'));
             state.version = saved.version; state.savedMessage = saved.message;
         } catch (e) {
-            state.error = t('panel.draft.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+            state.error = (e instanceof Error ? e.message : String(e)) + t('panel.actions.draftKept');
         } finally {
             state.saving = false;
             if (id === this.repoId) this.renderDraft();
@@ -1235,7 +1281,7 @@ class Controller {
             this.tagPage = page;
         } catch (error) {
             if (this.closed || epoch !== this.tagEpoch || repo !== this.repoId || this.mode !== 'tags') return;
-            this.tagError = t('panel.tags.readFailed', { error: error instanceof Error ? error.message : String(error) });
+            this.tagError = (error instanceof Error ? error.message : String(error)) + t('panel.actions.reloadTags');
         } finally {
             if (!this.closed && epoch === this.tagEpoch && repo === this.repoId && this.mode === 'tags') { this.tagLoading = false; this.renderTags(); }
         }
@@ -1271,7 +1317,7 @@ class Controller {
             button.setAttribute('aria-pressed', String(selected)); setTooltipTitle(button, tag.ref + '\n' + tag.object);
             const name = document.createElement('strong'); name.textContent = tag.name;
             const info = document.createElement('small');
-            info.textContent = `${tag.kind === 'annotated' ? t('panel.tags.kindAnnotated') : tag.kind === 'symbolic' ? t('panel.tags.kindSymbolic') : t('panel.tags.kindLightweight')} · ${tag.commit ? t('panel.tags.commitTarget', { sha: tag.commit.slice(0, 12) }) : t('panel.tags.targetType', { type: tag.targetType || t('panel.unknown') })}`;
+            info.textContent = `${tag.kind === 'annotated' ? t('panel.tags.kindAnnotated') : tag.kind === 'symbolic' ? t('panel.tags.kindSymbolic') : t('panel.tags.kindLightweight')} · ${tag.commit ? t('panel.actions.commitPrefix') + tag.commit.slice(0, 12) : t('panel.actions.targetType') + (tag.targetType || t('panel.unknown'))}`;
             button.append(name, info);
             button.addEventListener('click', () => {
                 if (this.tagLocked()) return;
@@ -1282,7 +1328,7 @@ class Controller {
         }
         if (page && !page.tags.length) { const empty = document.createElement('p'); empty.className = 'empty'; empty.textContent = page.total ? t('panel.tags.pageEmpty') : t('panel.tags.noMatch'); list.append(empty); }
         const tag = this.selectedTag;
-        this.el('tag-selection').textContent = tag ? t('panel.tags.selection', { ref: tag.ref, object: tag.object, objectType: tag.objectType, target: tag.target || t('panel.tags.unreadable'), targetType: tag.targetType || t('panel.unknown') }) + (tag.symbolic ? t('panel.tags.symbolicTarget', { target: tag.symbolic }) : '') + (tag.commit ? '' : t('panel.tags.noCommitView')) : t('panel.html.tag-selection');
+        this.el('tag-selection').textContent = tag ? t('panel.actions.tagDetails', { ref: tag.ref, object: tag.object, objectType: tag.objectType, target: tag.target || t('panel.tags.unreadable'), type: tag.targetType || t('panel.unknown'), symbolic: tag.symbolic ? t('panel.actions.symbolicTarget') + tag.symbolic : '', note: tag.commit ? '' : t('panel.tags.noCommitView') }) : t('panel.html.tag-selection');
         list.scrollTop = scrollTop;
         this.renderTagControls();
     }
@@ -1341,7 +1387,7 @@ class Controller {
             this.treePage = page;
         } catch (error) {
             if (this.closed || epoch !== this.treeEpoch || this.repoId !== repo || this.revision !== revision) return;
-            this.treeError = t('panel.tree.readFailed', { error: error instanceof Error ? error.message : String(error) });
+            this.treeError = (error instanceof Error ? error.message : String(error)) + t('panel.actions.reloadDirectory');
         } finally {
             if (!this.closed && epoch === this.treeEpoch) { this.treeLoading = false; this.renderFiles(); this.updateButtons(); }
         }
@@ -1361,7 +1407,7 @@ class Controller {
             const row = document.createElement('div'); row.dataset.treePath = entry.path; row.className = 'tree-row' + (entry.path === this.currentFile?.path ? ' active' : '');
             row.dataset.fileArea = 'tree';
             row.setAttribute('role', 'button'); row.setAttribute('aria-label', labels[entry.kind] + ' ' + entry.name);
-            setTooltipTitle(row, entry.path + '\n' + entry.object + '\n' + t('panel.tree.mode', { mode: entry.mode }));
+            setTooltipTitle(row, entry.path + '\n' + entry.object + t('panel.actions.mode') + entry.mode);
             const kind = document.createElement('span'); kind.className = 'tree-kind'; kind.textContent = labels[entry.kind];
             const name = document.createElement('span'); name.className = 'tree-name'; name.textContent = entry.name;
             row.append(kind, name); this.bindFileMenu(row, entry.path, true, entry.kind === 'directory' ? undefined : { revision: this.revision, path: entry.path });
@@ -1410,7 +1456,7 @@ class Controller {
         this.el('plan-description').textContent = plan.descriptionSummary || plan.description;
         for (const [name, items, label] of [['files', plan.paths, t('panel.plan.files')], ['repositories', plan.repositories || [], t('panel.plan.repositories')]] as const) {
             const scope = this.el<HTMLDetailsElement>('plan-' + name + '-wrap');
-            scope.hidden = !items.length; scope.open = name === 'repositories';
+            scope.hidden = !items.length; scope.open = (name === 'repositories' && action !== 'updateAll') || action === 'commit' || action === 'commitSelected';
             this.el('plan-' + name + '-count').textContent = label + ' · ' + items.length;
             this.el('plan-' + name).textContent = items.join('\n');
             this.el('plan-' + name).hidden = !items.length;
@@ -1419,11 +1465,11 @@ class Controller {
         const box = this.el('plan-warnings'); box.replaceChildren();
         if (this.pendingUpdate && !this.warningPreferences.confirmedUpdate(this.pendingUpdate.key)) {
             const note = document.createElement('p'); note.className = 'confirmation-policy';
-            note.textContent = t('panel.plan.rememberNote');
+            note.textContent = t('panel.actions.firstUpdate');
             box.append(note);
         }
         const grouped = groupPlanWarnings(plan, this.warningPreferences.read(action));
-        this.pendingWarnings = { token: plan.token, action, warnings: grouped.general };
+        this.pendingWarnings = { token: plan.token, action, warnings: grouped.general.map(text => warningMemory(plan, text)) };
         for (const text of grouped.fresh) {
             const row = document.createElement('p'); row.textContent = text; box.append(row);
         }
@@ -1438,7 +1484,7 @@ class Controller {
         }
     }
 
-    private async prepareWorktreeOperation(operation: OperationRequest, valid?: () => boolean, forceConfirmation = false): Promise<void> {
+    private async prepareWorktreeOperation(operation: OperationRequest, valid?: () => boolean, forceConfirmation = false, expectedScope?: string[]): Promise<void> {
         if(this.closed || !this.details || this.busy || this.planning || !this.el('modal').hidden || (!this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden))return;
         this.cancelDialog();const epoch=this.epoch,repo=this.repoId,dialog=this.dialogEpoch;
         this.planning=true;this.updateButtons();
@@ -1447,15 +1493,16 @@ class Controller {
             const plan=await this.requestPlan(operation,valid);
             if(!plan){if(operation.action==='updateAll')this.el('modal').hidden=true;return;}
             if(this.closed || epoch!==this.epoch || repo!==this.repoId || dialog!==this.dialogEpoch || (valid && !valid()))return;
+            if (expectedScope && !sameUpdateScope(plan, expectedScope)) forceConfirmation = true;
             if (!forceConfirmation && canRepeatUpdate(operation.action, plan, !!plan.repeatConfirmationKey && this.warningPreferences.confirmedUpdate(plan.repeatConfirmationKey), this.warningPreferences.read(operation.action))) {
-                await this.executePlan(plan); return;
+                await this.executePlan(plan, true); return;
             }
             this.plan=plan;this.inputAction=undefined;
             this.el('plan-title').textContent=plan.title;this.el('plan-description').textContent=plan.description;
             this.el('plan-files').textContent=plan.paths.join('\n');this.el('plan-files').hidden=!plan.paths.length;this.el('plan-patch').textContent=plan.patch || '';this.el('plan-patch').hidden=!plan.patch;this.el('plan-amend-edit').hidden=true;
             for(const id of ['branch-input-wrap','remote-branch-wrap','stash-input-wrap','upstream-input-wrap'])this.el(id).hidden=true;
             this.renderPlanWarnings(plan, operation.action);
-            this.el('confirm').textContent = operation.action.startsWith('fork')?t('panel.confirm.projectTool'):operation.action==='updateAll'?t('panel.confirm.updateAll'):operation.action==='merge'?t('panel.confirm.merge'):operation.action==='beginMerge'?t('panel.confirm.beginMerge'):operation.action==='abortMerge'?t('panel.confirm.abortMerge'):operation.action==='discardLines'?t('panel.confirm.discardLines'):operation.action==='discardFiles'?t('panel.confirm.discardFiles'):operation.action==='restoreStashFiles'?t('panel.confirm.restoreStashFiles'):t('panel.confirm.restoreFiles');
+            this.el('confirm').textContent = operation.action.startsWith('fork')?t('panel.confirm.projectTool'):operation.action==='updateAll'?(operation.conflictChoice?.side==='remote'?t('panel.actions.confirmRemote'):operation.conflictChoice?.side==='mine'?t('panel.actions.confirmMine'):t('panel.confirm.updateAll')):operation.action==='merge'?t('panel.confirm.merge'):operation.action==='beginMerge'?t('panel.confirm.beginMerge'):operation.action==='abortMerge'?t('panel.confirm.abortMerge'):operation.action==='discardLines'?t('panel.confirm.discardLines'):operation.action==='discardFiles'?t('panel.confirm.discardFiles'):operation.action==='restoreStashFiles'?t('panel.confirm.restoreStashFiles'):operation.action==='cherryPick'?t('panel.actions.confirmPick'):operation.action==='resolveConflict'?(operation.resolution?.mode==='submodule'?t('panel.actions.confirmPointer'):t('panel.actions.confirmSave')):t('panel.confirm.restoreFiles');
             this.el('modal').hidden=false;
         }catch(error){if(epoch===this.epoch && dialog===this.dialogEpoch && !this.closed){ if(operation.action==='updateAll')this.el('modal').hidden=true; this.error(error); }}
         finally{this.planning=false;this.updateButtons();}
@@ -1500,7 +1547,7 @@ class Controller {
                 });
                 this.el('reflog-list').append(button);
             }
-        } catch (error) { if (!this.closed && epoch === this.reflogEpoch) this.reflogError = t('panel.readFailedRestart', { error: error instanceof Error ? error.message : String(error) }); }
+        } catch (error) { if (!this.closed && epoch === this.reflogEpoch) this.reflogError = (error instanceof Error ? error.message : String(error)) + t('panel.actions.refreshFirst'); }
         finally { if (!this.closed && epoch === this.reflogEpoch) { this.reflogLoading = false; this.renderReflogControls(); } }
     }
 
@@ -1575,7 +1622,7 @@ class Controller {
                 });
                 this.el('remote-config-list').append(button);
             }
-        } catch (error) { if (!this.closed && epoch === this.remoteEpoch) this.remoteError = t('panel.readFailedRestart', { error: error instanceof Error ? error.message : String(error) }); }
+        } catch (error) { if (!this.closed && epoch === this.remoteEpoch) this.remoteError = (error instanceof Error ? error.message : String(error)) + t('panel.actions.refreshFirst'); }
         finally { if (!this.closed && epoch === this.remoteEpoch) { this.remoteLoading = false; this.renderRemoteControls(); } }
     }
 
@@ -1671,7 +1718,7 @@ class Controller {
         this.el('merge-start-note').textContent = t('panel.merge.into', { branch: details.repo.branch || t('panel.merge.unnamedBranch') });
         select.dataset.mergeHint = note;
         this.renderMergeTargetHint();
-        setTooltipTitle(this.el('merge-start-preview'), t('panel.merge.previewStart') + '\n' + note);
+        setTooltipTitle(this.el('merge-start-preview'), t('panel.actions.mergePlan') + note);
     }
 
     private renderBranchPicker(): void {
@@ -1783,9 +1830,9 @@ class Controller {
             row.className = 'branch-row' + (branch.name === this.managedBranch?.name ? ' active' : '');
             row.setAttribute('aria-pressed', String(branch.name === this.managedBranch?.name));
             const name = document.createElement('strong'); name.textContent = branch.name + (branch.current ? t('panel.branches.currentSuffix') : '');
-            const info = document.createElement('small'); info.textContent = `${branch.sha.slice(0, 12)} · ${t('panel.branches.upstream', { upstream: this.upstreamText(branch) })}`;
+            const info = document.createElement('small'); info.textContent = t('panel.actions.upstreamInline', { branch: branch.sha.slice(0, 12), upstream: this.upstreamText(branch) });
             if (branch.tracking?.state === 'gone' || branch.tracking?.state === 'invalid') info.className = 'branch-warning';
-            setTooltipTitle(row, `${branch.name}\n${branch.sha}\n${t('panel.branches.upstream', { upstream: this.upstreamText(branch) })}`);
+            setTooltipTitle(row, t('panel.actions.upstreamDetails', { branch: branch.name, head: branch.sha, upstream: this.upstreamText(branch) }));
             row.append(name, info);
             if (branch.worktree || branch.current) {
                 const occupied = document.createElement('small'); occupied.className = 'branch-occupied';
@@ -1832,7 +1879,7 @@ class Controller {
     private canRefreshFromDisk(): boolean {
         return !this.closed && !this.busy && !this.planning && !this.refreshing && !this.diffLoading
             && !this.app.ownerDocument.hidden && !!this.app.getClientRects().length
-            && this.el('modal').hidden && this.el('amend-modal').hidden && this.el('scope-review-modal').hidden;
+            && !!this.el('modal').hidden && !!this.el('amend-modal').hidden && !!this.el('scope-review-modal').hidden;
     }
 
     private queueDiskRefresh(all = true): void {
@@ -1903,7 +1950,7 @@ class Controller {
         const epoch = ++this.scopeReviewEpoch, id = this.el<HTMLSelectElement>('scope-review-select').value;
         this.scopeReview = undefined; this.el<HTMLInputElement>('scope-review-ack').checked = false;
         if (this.scopeReviewExpiry) clearTimeout(this.scopeReviewExpiry);
-        this.el('scope-review-title').textContent = t('panel.html.scope-reviews-open');
+        this.el('scope-review-title').textContent = t('panel.html.reviewScope');
         this.el('scope-review-summary').textContent = '';
         this.el('scope-review-select-wrap').hidden = !id || (this.el<HTMLSelectElement>('scope-review-select').options?.length ?? 2) <= 1;
         this.scopeReviewDiffViewport?.close(); this.scopeReviewDiffViewport = undefined;
@@ -1920,10 +1967,10 @@ class Controller {
         this.el('scope-review-context-label').textContent = t('panel.scopeReview.contextLabel', { count: item.paths.length, branch: item.branch, expires: new Date(item.expiresAt).toLocaleTimeString() });
         this.el('scope-review-summary').textContent = [
             t('panel.scopeReview.decision', { title: item.title }),
-            t('panel.scopeReview.reasons') + '\n' + (item.files?.map(file => file.path + '\n  ' + file.reasons.join('\n  ')).join('\n') || t('panel.scopeReview.reasonsMissing')),
-            t('panel.scopeReview.summary') + '\n' + (item.review?.summary || t('panel.scopeReview.summaryMissing')),
-            t('panel.scopeReview.focus') + '\n' + (item.review?.focus || t('panel.scopeReview.focusMissing')),
-            t('panel.scopeReview.validation') + '\n' + (item.review?.validation || t('panel.scopeReview.validationMissing')),
+            t('panel.actions.reason') + (item.files?.map(file => file.path + '\n  ' + file.reasons.join('\n  ')).join('\n') || t('panel.scopeReview.reasonsMissing')),
+            t('panel.actions.summary') + (item.review?.summary || t('panel.scopeReview.summaryMissing')),
+            t('panel.actions.focus') + (item.review?.focus || t('panel.scopeReview.focusMissing')),
+            t('panel.actions.verification') + (item.review?.validation || t('panel.scopeReview.validationMissing')),
         ].join('\n\n');
         this.el('scope-review-info').textContent = t('panel.scopeReview.info', { root: item.root, repo: item.repo, branch: item.branch, head: item.head, count: item.paths.length, expires: new Date(item.expiresAt).toLocaleTimeString(), created: new Date(item.createdAt).toLocaleString() });
         this.el('scope-review-patch').textContent = item.patch;
@@ -2021,7 +2068,7 @@ class Controller {
             }
         } catch (error) {
             this.remoteFetch.settle(repo, false);
-            if (!this.closed && repo === this.repoId) this.error(t('panel.remoteCheckFailed', { error: error instanceof Error ? error.message : String(error) }));
+            if (!this.closed && repo === this.repoId) this.error(t('panel.actions.remoteCheckFailed') + (error instanceof Error ? error.message : String(error)) + t('panel.actions.checksPaused'));
         } finally { this.remoteChecking = false; if (!this.closed) { this.updateButtons(); this.schedule(); } }
     }
     private async refreshRemote(automatic: boolean): Promise<void> {
@@ -2039,7 +2086,7 @@ class Controller {
             }
         } catch (error) {
             this.remoteFetch.settle(repo, false);
-            this.error(t('panel.remoteFetchFailed', { error: error instanceof Error ? error.message : String(error) }));
+            this.error(t('panel.actions.fetchFailed') + (error instanceof Error ? error.message : String(error)) + t('panel.actions.fetchPaused'));
         } finally { if (!this.closed) { this.planning = false; this.updateButtons(); this.schedule(); } }
     }
     private async refreshRemoteDetails(allowRefreshing = false): Promise<void> {
@@ -2054,6 +2101,11 @@ class Controller {
         this.renderBranches(); this.renderComparison(); this.updateButtons();
         if (this.mode === 'history') await this.loadHistory(false, true);
         if (this.mode === 'sync') { this.syncSnapshotChanged = true; this.renderSync(); }
+    }
+    /** A running non-project task can have a project update queued behind it; another project update cannot. */
+    private updateQueueable(): boolean {
+        return this.busy && !this.planning && !this.closed && !!this.details && this.runningTask?.status === 'running' && !this.runningTask.repositories
+            && !!this.el('modal').hidden && !!this.el('amend-modal').hidden && !!this.el('scope-review-modal').hidden;
     }
     private schedule(): void {
         if (this.timer) clearTimeout(this.timer);
@@ -2070,12 +2122,15 @@ class Controller {
                 if (wasBusy && !this.busy) {
                     const pending = this.remoteFetchPending;
                     if (pending) { this.remoteFetch.settle(pending.repo, task?.id === pending.id && task.status === 'success'); this.remoteFetchPending = undefined; }
-                    if (!this.panelVisible()) { this.diskRefreshPending = true; this.diskRefreshAll = true; return; }
+                    const queued = this.queuedUpdate; this.queuedUpdate = false;
+                    if (!this.panelVisible()) { this.diskRefreshPending = true; this.diskRefreshAll = true; if (queued) this.el('status').textContent = t('panel.actions.queueHidden'); return; }
                     await this.refresh(!(task?.workspace?.isolated || task?.remoteOnly), true);
                     if (task?.remoteOnly) {
                         await this.refreshRemoteDetails();
                         if (pending && !pending.automatic && pending.repo === this.repoId && this.mode === 'sync' && this.remoteRefreshAllowed()) await this.loadSync();
                     }
+                    // Always ask: time has passed since the click, so the queued update never runs without its dialog.
+                    if (queued && this.details && !this.busy) await this.prepareWorktreeOperation({ repo: this.repoId, version: this.details.repo.version, action: 'updateAll' }, undefined, true);
                 }
                 else if (!this.busy && !this.app.ownerDocument.hidden && this.app.getClientRects().length && this.el('modal').hidden) {
                     if (this.diskRefreshPending || (this.currentFile?.area === 'worktree' && !this.diskObserver.active)) await this.refreshFromDisk(true);
@@ -2311,16 +2366,18 @@ class Controller {
             const title = document.createElement('strong'); title.textContent = stash.subject;
             const info = document.createElement('small'); info.textContent = `${stash.ref} · ${stash.sha.slice(0, 8)} · ${stash.date}`;
             setTooltipTitle(row, stash.subject); row.append(title, info);
-            row.addEventListener('click', () => { void this.guard(async () => {
-                const epoch = this.epoch; this.filePage = 0; this.revision = stash.sha; this.stashRef = stash.ref; this.historyFiles = [];
-                this.currentDiff = undefined; this.currentFile = undefined; this.diffEpoch++;
-                this.renderStashes(); this.renderFiles(); this.renderDiff(); this.updateButtons();
-                const files = await request<ChangedFile[]>('commit-files', this.repoId, stash.sha, 'stash');
-                if (epoch !== this.epoch || this.mode !== 'stash' || this.stashRef !== stash.ref || this.revision !== stash.sha) return;
-                this.historyFiles = files; this.renderFiles();
-            }); });
+            row.addEventListener('click', () => { void this.guard(() => this.selectStash(stash)); });
             list.append(row);
         }
+    }
+
+    private async selectStash(stash: Stash): Promise<void> {
+        const epoch = this.epoch; this.filePage = 0; this.revision = stash.sha; this.stashRef = stash.ref; this.historyFiles = [];
+        this.currentDiff = undefined; this.currentFile = undefined; this.diffEpoch++;
+        this.renderStashes(); this.renderFiles(); this.renderDiff(); this.updateButtons();
+        const files = await request<ChangedFile[]>('commit-files', this.repoId, stash.sha, 'stash');
+        if (epoch !== this.epoch || this.mode !== 'stash' || this.stashRef !== stash.ref || this.revision !== stash.sha) return;
+        this.historyFiles = files; this.renderFiles();
     }
 
     private historyDraft(): HistoryQuery {
@@ -2434,7 +2491,7 @@ class Controller {
             ...(pending ? [t('panel.compare.pending')] : []),
         ];
         note.textContent = lines.join('\n');
-        setTooltipTitle(note, 'A ' + result.base + '\nB ' + result.target + '\n' + t('panel.compare.diffBase', { sha: result.effectiveBase }));
+        setTooltipTitle(note, 'A ' + result.base + '\nB ' + result.target + t('panel.actions.diffStart') + result.effectiveBase);
     }
 
     private readonly historyPaging = (event: Event): void => {
@@ -2461,7 +2518,7 @@ class Controller {
         const repo = details.repo, branch = details.branches.find(item => item.current);
         const summary = `${repo.name} · ${repo.branch || (repo.head ? t('panel.detachedHead') : t('panel.noCommitsYet'))} · ↑${repo.ahead} ↓${repo.behind}`;
         this.el('repo-info').textContent = summary;
-        setTooltipTitle(this.el('repo-info'), `${repo.path}\n${repo.head || t('panel.noCommitsYet')}\n${t('panel.branches.upstream', { upstream: branch ? this.upstreamText(branch) : repo.upstream || t('panel.upstream.unset') })}\n${t('panel.repos.countsFromCache')}\n${t('panel.repos.lastFetch', { time: this.snapshot?.fetchedAt[this.repoId] || t('panel.repos.notFetched') })}`);
+        setTooltipTitle(this.el('repo-info'), t('panel.actions.syncDetails', { branch: repo.path, head: repo.head || t('panel.noCommitsYet'), upstream: branch ? this.upstreamText(branch) : repo.upstream || t('panel.upstream.unset'), time: this.snapshot?.fetchedAt[this.repoId] || t('panel.repos.notFetched') }));
     }
 
     private async loadHistory(more = false, preserveInspection = false): Promise<void> {
@@ -2546,7 +2603,7 @@ class Controller {
         const relations: Record<NonNullable<SyncPage['relation']>, string> = { equal: t('panel.sync.relationEqual'), ahead: t('panel.sync.relationAhead'), behind: t('panel.sync.relationBehind'), diverged: t('panel.sync.relationDiverged'), unrelated: t('panel.sync.relationUnrelated'), unknown: t('panel.sync.relationUnknown') };
         const count = (value: number | undefined): string => value === undefined ? t('panel.unavailable') : String(value);
         this.el('sync-summary').textContent = page ? [
-            t('panel.sync.state', { state: states[page.state] }) + (page.relation ? ' · ' + relations[page.relation] : ''),
+            t('panel.actions.status', { state: states[page.state], detail: page.relation ? ' · ' + relations[page.relation] : '' }),
             t('panel.sync.local', { branch: page.branch || t('panel.none'), head: page.head || t('panel.none') }),
             t('panel.sync.upstream', { ref: page.upstreamRef || t('panel.none'), remote: page.remote === '.' ? t('panel.sync.remoteLocal') : page.remote ? t('panel.sync.remoteName', { remote: page.remote }) : '', head: page.upstreamHead || t('panel.unavailable') }),
             t('panel.sync.counts', { ahead: count(page.ahead), behind: count(page.behind) }),
@@ -2565,14 +2622,14 @@ class Controller {
             const row = document.createElement('button'); row.className = 'history-row sync-row' + (this.revision === commit.sha ? ' active' : '');
             const title = document.createElement('strong'); title.textContent = commit.subject;
             const info = document.createElement('small'); info.textContent = `${commit.short} · ${commit.author} · ${commit.date}${commit.parents.length > 1 ? t('panel.history.mergeSuffix') : ''}`;
-            setTooltipTitle(row, `${commit.sha}\n${commit.subject}\n${t('panel.sync.commitTooltip')}`);
+            setTooltipTitle(row, t('panel.actions.details', { subject: commit.sha, sha: commit.subject }));
             row.append(title, info);
             row.addEventListener('click', () => { void this.guard(() => this.selectHistoryCommit(commit.sha)); });
             list.append(row);
         }
         if (!this.syncCommits.length) {
             const empty = document.createElement('div'); empty.className = 'empty';
-            empty.textContent = this.syncLoading ? t('panel.sync.loadingCommits') : this.syncError ? t('panel.sync.readFailed') : page?.state === 'ready' ? (this.syncDirection === 'outgoing' ? t('panel.sync.noLocalOnly') : t('panel.sync.noUpstreamOnly')) : t('panel.sync.stateBlocks');
+            empty.textContent = this.syncLoading ? t('panel.sync.loadingCommits') : this.syncError ? t('panel.sync.readFailed') : page?.state === 'ready' ? t('panel.actions.noUnique', { side: this.syncDirection === 'outgoing' ? t('panel.actions.local') : t('panel.actions.upstream') }) : t('panel.sync.stateBlocks');
             list.append(empty);
         }
         list.scrollTop = scrollTop;
@@ -2632,7 +2689,7 @@ class Controller {
         const identitySummary = this.el('commit-identity-summary');
         if (details) {
             identitySummary.textContent = `${details.author.name} <${details.author.email}> · ${details.author.date}`;
-            setTooltipTitle(identitySummary, t('panel.inspect.identity', { author: `${details.author.name} <${details.author.email}>`, authorDate: details.author.date, committer: `${details.committer.name} <${details.committer.email}>`, commitDate: details.committer.date }));
+            setTooltipTitle(identitySummary, t('panel.actions.authorDetails', { author: details.author.name, authorEmail: details.author.email, authored: details.author.date, committer: details.committer.name, committerEmail: details.committer.email, committed: details.committer.date }));
         } else identitySummary.textContent = '';
         identitySummary.hidden = !details;
         this.el('commit-message').hidden = !details;
@@ -2668,6 +2725,7 @@ class Controller {
         this.setDisabled(this.el<HTMLButtonElement>('history-preserve-branch'), locked || this.mode !== 'history' || this.historyLoading || !this.commits.some(commit => commit.sha === this.revision));
         this.setDisabled(this.el<HTMLButtonElement>('commit-preserve-branch'), locked || this.inspectLoading || !this.commitDetails);
         this.setDisabled(this.el<HTMLButtonElement>('commit-start-merge'), locked || this.inspectLoading || !this.commitDetails || !repo?.branch || !!repo.operation);
+        this.setDisabled(this.el<HTMLButtonElement>('commit-cherry-pick'), locked || this.inspectLoading || !this.commitDetails || !this.commitDetails.parents.length || !repo?.branch || !!repo.operation);
     }
 
     private async openInspectedCommit(): Promise<void> {
@@ -2762,7 +2820,7 @@ class Controller {
         const view = this.el('diff-view'), data = this.blame, query = this.blameQuery;
         view.replaceChildren();
         this.el('blame-note').textContent = [
-            query ? `${query.label}\n${query.path}\n${t('panel.blame.pinned', { revision: query.revision })}` : '',
+            query ? t('panel.actions.pinned', { path: query.label, version: query.path, sha: query.revision }) : '',
             data ? t('panel.blame.shown', { shown: data.lines.length, total: data.totalLines }) : '',
             this.blameLoading ? t('panel.blame.loading') : '',
             data?.shallow ? t('panel.blame.shallow') : '',
@@ -2781,7 +2839,7 @@ class Controller {
             const number = document.createElement('span'); number.className = 'line-number'; number.textContent = String(line.line);
             const attribution = document.createElement('div'); attribution.className = 'blame-attribution';
             const commit = document.createElement('button'); commit.className = 'quiet'; commit.textContent = `${line.sha.slice(0, 8)} · ${line.author}${line.boundary ? t('panel.blame.boundarySuffix') : ''}`;
-            setTooltipTitle(commit, `${line.sha}\n${line.author} <${line.email}>\n${line.date}\n${line.summary}\n${t('panel.blame.originalPath', { path: line.originalPath, line: line.originalLine })}`);
+            setTooltipTitle(commit, t('panel.actions.blameDetails', { sha: line.sha, author: line.author, email: line.email, time: line.date, message: line.summary, path: line.originalPath, line: line.originalLine }));
             commit.addEventListener('click', () => { void this.guard(() => this.showCommitDetails(line.sha, line.originalPath)); });
             const source = document.createElement('small'); source.textContent = `${line.originalPath}:${line.originalLine} · ${line.date}`; setTooltipTitle(source, line.summary);
             attribution.append(commit, source);
@@ -2827,7 +2885,7 @@ class Controller {
                 const title = document.createElement('strong'); title.textContent = commit.subject;
                 const info = document.createElement('small'); info.textContent = `${commit.short} · ${commit.author} · ${commit.date}${commit.parents.length > 1 ? t('panel.history.mergeSuffix') : ''}${commit.boundary ? t('panel.history.boundarySuffix') : ''}`;
                 const refs = document.createElement('span'); refs.className = 'graph-refs'; refs.textContent = commit.refs || '\u00a0';
-                text.append(title, info, refs); setTooltipTitle(row, `${commit.subject}\n${info.textContent}\n${commit.refs}\n${t('panel.inspect.parents')}${commit.parents.join(', ') || (commit.boundary ? t('panel.history.incompleteHistory') : t('panel.none'))}\n${t('panel.history.rowTooltip')}`); row.append(text);
+                text.append(title, info, refs); setTooltipTitle(row, t('panel.actions.historyDetails', { sha: commit.subject, author: info.textContent, message: commit.refs, parents: commit.parents.join(', ') || (commit.boundary ? t('panel.history.incompleteHistory') : t('panel.none')) })); row.append(text);
                 row.addEventListener('click', () => { void this.guard(() => this.selectHistoryCommit(commit.sha, this.historyQuery.path)); });
                 const repo = this.repoId;
                 row.addEventListener('contextmenu', event => {
@@ -2865,7 +2923,7 @@ class Controller {
         }
         const query = this.historyQuery, conditions = [
             query.scope === 'all' ? t('panel.history.scopeAll') : t('panel.history.scopeCurrent'),
-            ...(query.search ? [t('panel.history.searchCondition', { field: query.search.field === 'author' ? t('panel.html.history-field.option2') : t('panel.history.fieldMessage'), text: query.search.text })] : []),
+            ...(query.search ? [(query.search.field === 'author' ? t('panel.html.history-field.option2') : t('panel.history.fieldMessage')) + t('panel.actions.contains') + query.search.text + '”'] : []),
             ...(query.path ? [t('panel.history.pathCondition', { path: query.path })] : []),
         ];
         const historyNote = this.el('history-note');
@@ -2877,8 +2935,8 @@ class Controller {
             t('panel.history.mergeFilesNote'),
             ...(this.historyError ? [t('panel.readFailed', { error: this.historyError })] : []),
         ].join('\n'));
-        historyNote.textContent = t('panel.history.footerCount', { count: this.commits.length }) + (this.historyLoading ? t('panel.history.footerLoading') : this.historyCursor ? t('panel.history.footerMore') : '') + (this.historyFiltered ? t('panel.history.footerFiltered') : '') + (this.historyShallow ? t('panel.history.footerShallow') : '') + (this.historyError ? ' · ' + t('panel.readFailed', { error: this.historyError }) : '');
-        if (list.dataset.compressed === 'true') setTooltipTitle(historyNote, tooltipTitle(historyNote) + '\n' + t('panel.history.compressed'));
+        historyNote.textContent = t('panel.actions.count', { count: this.commits.length, pending: this.historyLoading ? t('panel.history.footerLoading') : this.historyCursor ? t('panel.history.footerMore') : '', more: this.historyFiltered ? t('panel.history.footerFiltered') : '', status: this.historyShallow ? t('panel.history.footerShallow') : '', error: this.historyError ? t('panel.actions.readFailed') + this.historyError : '' });
+        if (list.dataset.compressed === 'true') setTooltipTitle(historyNote, tooltipTitle(historyNote) + t('panel.actions.compactGraph'));
         this.el('history-view-label').textContent = this.historyFiltered ? t('panel.history.filteredCommits') : t('panel.html.history-view-label');
         this.renderHistoryDraft();
         renderActionIcons(this.app);
@@ -2917,7 +2975,7 @@ class Controller {
         const { rows, visible, rendered } = this.worklist(), keys = new Set(rendered.map(row => row.key));
         const chosen = rows.filter(row => row.selectable && this.selected.has(row.key));
         const hidden = chosen.filter(row => !keys.has(row.key)).length;
-        this.el('working-summary').textContent = t('panel.files.summaryCount', { count: visible.length }) + (visible.length !== rows.length ? t('panel.files.summaryTotal', { total: rows.length }) : '') + (chosen.length ? t('panel.files.summarySelected', { count: chosen.length - hidden }) : '') + (hidden ? t('panel.files.summaryHidden', { count: hidden }) : '');
+        this.el('working-summary').textContent = t('panel.actions.results', { count: visible.length, filter: visible.length !== rows.length ? t('panel.files.summaryTotal', { total: rows.length }) : '', selection: chosen.length ? t('panel.files.summarySelected', { count: chosen.length - hidden }) : '', message: hidden ? t('panel.files.summaryHidden', { count: hidden }) : '' });
         this.el('working-summary').parentElement!.hidden = !chosen.length && visible.length === rows.length && !rows.some(row => row.area === 'conflict');
         for (const title of this.app.querySelectorAll<HTMLElement>('[data-working-title]')) {
             const area = title.dataset.workingTitle, all = rows.filter(row => row.area === area), shown = rendered.filter(row => row.area === area);
@@ -2936,7 +2994,7 @@ class Controller {
     private bindFileMenu(row: HTMLElement, file: string, historical: boolean, source?: FileRevision, workingKey?: string): void {
         const repo = this.repoId;
         row.dataset.filePath = file;
-        setTooltipTitle(row, tooltipTitle(row) + '\n' + t('panel.files.rowHint'));
+        setTooltipTitle(row, tooltipTitle(row) + t('panel.actions.locateHint'));
         row.tabIndex = 0;
         row.setAttribute('aria-haspopup', 'menu');
         row.addEventListener('dblclick', event => {
@@ -3074,8 +3132,28 @@ class Controller {
         }
         if (action === 'stage' || action === 'unstage') return this.prepare(action);
         if (action === 'stashSelected') { this.openInput(action); return; }
-        const paths = selectedPaths(this.worklist().rendered, this.selected, 'worktree');
+        const paths = selectedDiscardPaths(this.worklist().rendered, this.selected);
         if (paths.length) await this.prepareWorktreeOperation({ repo: this.repoId, version: this.details.repo.version, action, paths });
+    }
+
+    // Moves the selected changed files to the system trash. The main process shows the confirmation with every path, so
+    // nothing is deleted from a click alone; afterwards the list is read again from disk.
+    private async trashFiles(): Promise<void> {
+        const target = this.fileMenuTarget;
+        if (!target?.workingKey || this.workingSelectionLocked() || !this.details) return;
+        if (target.repo !== this.repoId || target.version !== this.details.repo.version || target.selection !== this.selectionEpoch) {
+            this.closeFileMenu(); throw new Error(t('panel.fileMenu.stale'));
+        }
+        const paths = selectedDeletePaths(this.worklist().rendered, this.selected);
+        if (!paths.length) return;
+        this.closeFileMenu();
+        const repo = this.repoId;
+        const result = await request<TrashResult>('delete-files', repo, paths);
+        if (this.closed || result.cancelled) return;
+        if (result.trashed.length) { this.selected = new Set(); this.selectionEpoch++; }
+        const problem = trashFailureText(result) || result.note || '';
+        await this.refresh(false, true, repo);
+        if (!this.closed && problem) this.error(problem);
     }
 
     private async doubleClickFile(repo: string, file: string): Promise<void> {
@@ -3087,11 +3165,11 @@ class Controller {
             const result = await request<EditorFileResult>('reveal', repo, file, 'reveal');
             if (this.closed || epoch !== this.epoch || navigation !== this.navigationEpoch || diffEpoch !== this.diffEpoch || repo !== this.repoId) return;
             if (!result.revealRequested) { this.error(result.reason || t('panel.fileMenu.revealUnconfirmed')); return; }
-            if (!result.canOpen) { this.error(t('panel.fileMenu.revealedCannotOpen', { reason: result.reason || t('panel.fileMenu.cannotOpen') })); return; }
+            if (!result.canOpen) { this.error(t('panel.actions.revealedUnavailable') + (result.reason || t('panel.fileMenu.cannotOpen'))); return; }
             if (this.busy || this.planning || this.filterPending || !this.el('modal').hidden || (!this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden)) return;
             const opened = await request<EditorFileResult>('reveal', repo, file, 'open');
             if (this.closed || epoch !== this.epoch || navigation !== this.navigationEpoch || diffEpoch !== this.diffEpoch || repo !== this.repoId) return;
-            if (!opened.openRequested) this.error(t('panel.fileMenu.revealedNotOpened', { reason: opened.reason || t('panel.fileMenu.openUnconfirmed') }));
+            if (!opened.openRequested) this.error(t('panel.actions.revealedClosed') + (opened.reason || t('panel.fileMenu.openUnconfirmed')));
             else this.el('notice').hidden = true;
         } catch (error) {
             if (!this.closed && epoch === this.epoch && navigation === this.navigationEpoch && diffEpoch === this.diffEpoch && repo === this.repoId) this.error(error);
@@ -3140,6 +3218,7 @@ class Controller {
         this.el('file-menu-reveal').hidden = true;
         this.el<HTMLButtonElement>('file-menu-open').disabled = true;
         this.el<HTMLButtonElement>('file-menu-reveal').disabled = true;
+        this.el<HTMLButtonElement>('file-menu-folder').disabled = false;
         this.el<HTMLButtonElement>('file-menu-copy').disabled = false;
         for (const side of ['left', 'right']) {
             const button = this.el<HTMLButtonElement>('file-menu-' + side);
@@ -3170,12 +3249,36 @@ class Controller {
             this.el('file-menu-reveal').hidden = !result.canReveal;
             setTooltipTitle(this.el('file-menu-open'), result.reason || t('panel.fileMenu.openHint'));
             setTooltipTitle(this.el('file-menu-reveal'), file.endsWith('.meta') ? t('panel.fileMenu.revealAsset') : '');
-            this.fileMenuNote(historical && (result.canOpen || result.canReveal) ? t('panel.fileMenu.historicalNote') : '');
+            // The button that cannot be used is hidden, so the reason has to be said in the menu itself.
+            if (this.fileMenuBusy) return;
+            this.fileMenuNote(!result.canOpen && result.reason ? result.reason : historical && (result.canOpen || result.canReveal) ? t('panel.fileMenu.historicalNote') : '');
             this.placeFileMenu(x, y);
         } catch (e) {
             if (!this.closed && epoch === this.fileMenuEpoch && this.fileMenuTarget === target) {
                 this.fileMenuNote(e instanceof Error ? e.message : String(e));
                 this.placeFileMenu(x, y);
+            }
+        }
+    }
+
+    private async openFileFolder(): Promise<void> {
+        const target = this.fileMenuTarget, epoch = this.fileMenuEpoch;
+        if (!target || this.fileMenuBusy || target.repo !== this.repoId || this.busy || this.planning) return;
+        const button = this.el<HTMLButtonElement>('file-menu-folder');
+        button.disabled = true;
+        this.fileMenuBusy = true;
+        try {
+            await request('open-file-folder', target.repo, target.file);
+            if (!this.closed && epoch === this.fileMenuEpoch && this.fileMenuTarget === target) this.closeFileMenu(true);
+        } catch (error) {
+            if (!this.closed && epoch === this.fileMenuEpoch && this.fileMenuTarget === target) {
+                this.fileMenuNote(error instanceof Error ? error.message : String(error));
+                this.placeFileMenu(target.x, target.y);
+            }
+        } finally {
+            if (!this.closed && epoch === this.fileMenuEpoch && this.fileMenuTarget === target) {
+                this.fileMenuBusy = false;
+                button.disabled = false;
             }
         }
     }
@@ -3236,7 +3339,7 @@ class Controller {
         }
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
         const items = [...this.el('file-menu').querySelectorAll<HTMLElement>('button:not(:disabled), summary')]
-            .filter(item => !item.closest('[hidden]') && (item.matches('summary') || !item.closest('details:not([open])')));
+            .filter(item => !item.closest('[hidden]') && (item.localName === 'summary' || !item.closest('details:not([open])')));
         if (!items.length) return;
         event.preventDefault(); event.stopPropagation();
         const active = items.findIndex(item => event.composedPath().includes(item));
@@ -3459,8 +3562,8 @@ class Controller {
             row.classList.toggle('active', row.dataset.filePath === name && row.dataset.fileArea === area && (area !== 'stash' || row.dataset.stashPart === (stashPart || '')));
         }
         this.updateButtons(); this.el('diff-summary').hidden = true;
-        this.el('file-title').textContent = name + (area === 'conflict' ? ' · ' + t('panel.files.areaConflict') : area === 'compare' ? ` · ${this.currentFile.baseRevision?.slice(0, 8)} → ${this.currentFile.revision?.slice(0, 8)}` : area === 'stash' ? ` · ${this.stashRef} · ${stashPart === 'index' ? t('panel.diff.index') : stashPart === 'untracked' ? t('panel.diff.untracked') : t('panel.diff.worktree')}` : area === 'index' ? ' · ' + t('panel.diff.index') : area === 'commit' ? ' · ' + this.revision.slice(0, 8) : ' · ' + t('panel.diff.worktree'));
-        if (area === 'tree') this.el('file-title').textContent = name + ' · ' + t('panel.diff.treeSnapshot', { revision: this.revision.slice(0, 12) });
+        this.el('file-title').textContent = name + (area === 'conflict' ? t('panel.actions.unresolved') : area === 'compare' ? ` · ${this.currentFile.baseRevision?.slice(0, 8)} → ${this.currentFile.revision?.slice(0, 8)}` : area === 'stash' ? ` · ${this.stashRef} · ${stashPart === 'index' ? t('panel.fileCompare.targetIndex') : stashPart === 'untracked' ? t('panel.diff.untracked') : t('panel.diff.worktree')}` : area === 'index' ? t('panel.actions.staged') : area === 'commit' ? ' · ' + this.revision.slice(0, 8) : t('panel.actions.working'));
+        if (area === 'tree') this.el('file-title').textContent = name + t('panel.actions.history') + this.revision.slice(0, 12);
         this.el('diff-view').textContent = t('panel.diff.loading');
         try {
             const query = { ...this.currentFile };
@@ -3584,7 +3687,7 @@ class Controller {
                 const line = item.line, row = document.createElement('div'); row.className = 'line-row ' + (line.kind === '+' ? 'add' : line.kind === '-' ? 'delete' : 'context');
                 const check = document.createElement(line.id ? 'input' : 'span');
                 if (check instanceof HTMLInputElement && line.id) {
-                    const id = line.id; check.type = 'checkbox'; check.dataset.line = id; check.setAttribute('aria-label', line.kind === '+' ? t('panel.diff.selectAddedLine', { line: line.newLine ?? line.oldLine }) : t('panel.diff.selectRemovedLine', { line: line.newLine ?? line.oldLine }));
+                    const id = line.id; check.type = 'checkbox'; check.dataset.line = id; check.setAttribute('aria-label', t('panel.actions.line', { kind: line.kind === '+' ? t('panel.html.working-status.option3') : t('panel.html.working-status.option4'), number: line.newLine ?? line.oldLine }));
                     check.checked = this.selectedLines.has(id); check.disabled = this.busy || this.planning; row.classList.toggle('selected', check.checked);
                     check.addEventListener('change', () => { if (check.checked) this.selectedLines.add(id); else this.selectedLines.delete(id); this.updateButtons(); });
                 }
@@ -3655,11 +3758,13 @@ class Controller {
     private renderConflict(conflict: ConflictView): void {
         const view = this.el('diff-view');
         const intro = document.createElement('div'); intro.className = 'conflict-context';
-        const summary = document.createElement('strong'); summary.textContent = `${conflict.status} · ${conflict.operation || t('panel.conflict.unmergedIndex')}`;
+        const summary = document.createElement('strong'); summary.textContent = conflict.recovery ? t('panel.actions.restoring') : `${conflict.status} · ${conflict.operation || t('panel.conflict.unmergedIndex')}`;
         const meaning = document.createElement('p');
-        meaning.textContent = t('panel.conflict.meaning');
+        meaning.textContent = conflict.recovery ? t('panel.actions.restoreStages') : t('panel.conflict.meaning');
         const workflow = document.createElement('p');
-        workflow.textContent = t('panel.conflict.workflow');
+        workflow.textContent = conflict.submodule
+            ? t('panel.actions.pointerConflict')
+            : t('panel.actions.conflictHelp');
         intro.append(summary, meaning, workflow); view.append(intro);
         const panes = document.createElement('div'); panes.className = 'conflict-panes';
         const addPane = (title: string, content: FileContent | undefined, metadata: string, exists: boolean) => {
@@ -3683,14 +3788,82 @@ class Controller {
         };
         for (const [stage, title] of [[1, t('panel.conflict.stageBase')], [2, t('panel.conflict.stageOurs')], [3, t('panel.conflict.stageTheirs')]] as const) {
             const entry = conflict.stages.find(item => item.stage === stage);
-            addPane(title, entry?.content, entry ? t('panel.conflict.stageInfo', { mode: entry.mode, object: entry.object }) : t('panel.conflict.noStage'), !!entry);
+            addPane(conflict.recovery ? stage === 1 ? t('panel.actions.base') : stage === 2 ? t('panel.actions.updated') : t('panel.actions.localBefore') : title, entry?.content, entry ? t('panel.conflict.stageInfo', { mode: entry.mode, object: entry.object }) : t('panel.conflict.noStage'), !!entry);
         }
-        addPane(t('panel.conflict.workingTitle'), conflict.working, conflict.workingExists ? t('panel.conflict.workingRead') : t('panel.conflict.workingMissing'), conflict.workingExists);
+        addPane(conflict.submodule ? t('panel.actions.checkedOut') : t('panel.conflict.workingTitle'), conflict.working, conflict.submodule ? t('panel.actions.unrecorded') : conflict.workingExists ? t('panel.conflict.workingRead') : t('panel.conflict.workingMissing'), conflict.workingExists);
         view.append(panes);
+        if (conflict.submodule?.choices.length && !conflict.blockedReason) this.renderSubmoduleChoices(view, conflict);
+        if (conflict.sideChoices?.length && conflict.working.text !== undefined && conflict.working.text.length <= 200000) {
+            this.renderConflictEditor(view, conflict);
+        }
     }
 
-    private async prepare(action: Action, pointerPath?: string): Promise<void> {
+    /** 子模块指针冲突：每个可记录的提交一个按钮，预览后只更新这一条索引记录。 */
+    private renderSubmoduleChoices(view: HTMLElement, conflict: ConflictView): void {
+        const box = document.createElement('div'); box.className = 'conflict-submodule';
+        const note = document.createElement('p'); note.textContent = t('panel.actions.pointerOptions');
+        box.append(note);
+        const repo = this.repoId;
+        for (const choice of conflict.submodule!.choices) {
+            const button = document.createElement('button'); button.dataset.write = 'true'; button.dataset.conflictPreview = conflict.version;
+            button.textContent = t('panel.actions.recordPointer', { commit: choice.commit.slice(0, 10), description: choice.label });
+            button.addEventListener('click', () => { void this.guard(async () => {
+                if (this.repoId !== repo || !this.details || this.currentDiff?.conflict?.version !== conflict.version) throw new Error(t('panel.actions.snapshotChanged'));
+                await this.prepareWorktreeOperation({ repo, version: this.details.repo.version, action: 'resolveConflict', paths: [conflict.path],
+                    resolution: { path: conflict.path, version: conflict.version, mode: 'submodule', commit: choice.commit } }, () => this.repoId === repo && this.currentDiff?.conflict?.version === conflict.version, true);
+            }); });
+            box.append(button);
+        }
+        view.append(box);
+    }
+
+    private conflictDrafts = new Map<string, { version: string; text: string }>();
+    private renderConflictEditor(view: HTMLElement, conflict: ConflictView): void {
+        const key = this.repoId + ':' + conflict.path;
+        let draft = this.conflictDrafts.get(key);
+        if (draft && draft.text === conflict.working.text) draft.version = conflict.version;
+        if (!draft) { draft = { version: conflict.version, text: conflict.working.text! }; this.conflictDrafts.set(key, draft); }
+        const saved = draft, repo = this.repoId;
+        const box = document.createElement('details'); box.className = 'conflict-editor';
+        const heading = document.createElement('summary'); heading.textContent = t('panel.actions.editMerge');
+        const note = document.createElement('p'); note.textContent = saved.version === conflict.version ? t('panel.actions.editHelp') : t('panel.actions.staleHelp');
+        const input = document.createElement('textarea'); input.value = saved.text; input.maxLength = 200000; input.spellcheck = false; input.dataset.write = 'true'; input.setAttribute('aria-label', t('panel.actions.mergeResult'));
+        input.addEventListener('input', () => { saved.text = input.value; });
+        const preview = document.createElement('button'); preview.textContent = t('panel.actions.previewSave'); preview.dataset.write = 'true'; preview.dataset.conflictPreview = saved.version;
+        preview.disabled = saved.version !== conflict.version;
+        preview.addEventListener('click', () => { void this.guard(async () => {
+            if (this.repoId !== repo || !this.details || this.currentDiff?.conflict?.version !== saved.version) throw new Error(t('panel.actions.staleDraft'));
+            await this.prepareWorktreeOperation({ repo, version: this.details.repo.version, action: 'resolveConflict', paths: [conflict.path],
+                resolution: { path: conflict.path, version: saved.version, mode: 'edited', text: input.value } }, () => this.repoId === repo && this.currentDiff?.conflict?.version === saved.version, true);
+        }); });
+        const reload = document.createElement('button'); reload.className = 'quiet'; reload.dataset.write = 'true'; reload.textContent = t('panel.actions.restart');
+        reload.addEventListener('click', () => {
+            if (saved.text !== conflict.working.text && !window.confirm(t('panel.actions.confirmRestart'))) return;
+            saved.text = conflict.working.text!; saved.version = conflict.version; input.value = saved.text; preview.dataset.conflictPreview = saved.version; preview.disabled = false; note.textContent = t('panel.actions.restarted');
+        });
+        box.append(heading, note, input, preview, reload); view.append(box);
+    }
+
+    // The opt-in belongs to the repository state that was refused; another repo, a refresh or a dismissed notice retires it.
+    private syncPointerOffer?: { repo: string; version: string; includePointers?: boolean };
+    private syncPointerOfferValid(): boolean { const offer = this.syncPointerOffer; return !!offer && offer.repo === this.repoId && offer.version === this.details?.repo.version && !this.el('notice').hidden; }
+    private hideSyncPointerOffer(): void { this.syncPointerOffer = undefined; this.el('sync-push-pointers').hidden = true; }
+
+    private preparePush(): Promise<void> {
+        return this.prepare(this.details?.repo.upstream ? 'syncPush' : 'push');
+    }
+
+    private async prepareConflictSide(stage: 2 | 3): Promise<void> {
+        const view = this.currentDiff?.conflict, repo = this.details?.repo, epoch = this.diffEpoch;
+        if (!view?.sideChoices?.includes(stage) || !repo || this.currentFile?.area !== 'conflict' || this.diffLoading) return;
+        await this.prepareWorktreeOperation({ repo: repo.id, version: repo.version, action: 'resolveConflict', paths: [view.path],
+            resolution: { path: view.path, version: view.version, mode: stage === 2 ? 'stage2' : 'stage3' } },
+            () => epoch === this.diffEpoch && this.currentDiff?.conflict?.version === view.version, true);
+    }
+
+    private async prepare(action: Action, pointerPath?: string, syncPointers = false): Promise<void> {
         if (!this.details || this.busy || this.planning) return;
+        this.hideSyncPointerOffer();
         const amendAction = action === 'amendCommit', amendTarget = this.amendTarget;
         if (amendAction && (this.amendLoading || this.amendBlocked || !amendTarget || amendTarget.repo !== this.repoId || this.el('amend-modal').hidden)) return;
         const fileAction = action === 'stage' || action === 'unstage';
@@ -3726,14 +3899,14 @@ class Controller {
                 ? branchAtRequest(this.details.repo, this.inputRevision || '', this.el<HTMLInputElement>('branch-name').value)
                 : {
                 repo: this.repoId, version: this.details.repo.version, action, paths,
-                includePointers: fileAction ? pointerPath !== undefined : (action === 'commit' || amendAction) && this.el<HTMLInputElement>('pointers').checked,
+                includePointers: fileAction ? pointerPath !== undefined : action === 'syncPush' ? syncPointers : (action === 'commit' || amendAction) && this.el<HTMLInputElement>('pointers').checked,
                 message: amendAction ? this.el<HTMLTextAreaElement>('amend-message').value : action === 'stashPush' || selectedStash ? this.el<HTMLInputElement>('stash-message').value : this.el<HTMLTextAreaElement>('message').value,
                 branch: amendAction ? this.details.repo.branch : branchAction ? targetBranch?.name : action === 'createBranch' || action === 'checkoutRemote' ? this.el<HTMLInputElement>('branch-name').value.trim() : this.el<HTMLSelectElement>('branch').value,
                 newBranch: action === 'renameBranch' ? this.el<HTMLInputElement>('branch-name').value.trim() : undefined,
                 remote: this.el<HTMLSelectElement>('remote').value,
                 remoteBranch: action === 'checkoutRemote' ? source?.ref : upstream?.ref,
                 upstreamRevision: upstream?.sha,
-                revision: amendAction ? amendTarget?.revision : branchAction ? targetBranch?.sha : action === 'createBranch' ? this.inputRevision : action === 'checkoutRemote' ? source?.sha : action === 'stashApply' || action === 'stashDrop' || (action === 'lfsFetch' && this.mode === 'history') ? this.revision || undefined : undefined,
+                revision: action === 'push' && this.details.repo.upstream ? this.details.repo.head : amendAction ? amendTarget?.revision : branchAction ? targetBranch?.sha : action === 'createBranch' ? this.inputRevision : action === 'checkoutRemote' ? source?.sha : action === 'stashApply' || action === 'stashDrop' || (action === 'lfsFetch' && this.mode === 'history') ? this.revision || undefined : undefined,
                 stashRef: this.stashRef,
                 includeUntracked: this.el<HTMLInputElement>('include-untracked').checked,
                 restoreIndex: this.el<HTMLInputElement>('restore-index').checked,
@@ -3757,11 +3930,15 @@ class Controller {
             this.el('plan-patch').textContent = plan.patch || ''; this.el('plan-patch').hidden = !plan.patch;
             this.renderPlanWarnings(plan, action);
             for (const id of ['branch-input-wrap', 'remote-branch-wrap', 'stash-input-wrap', 'upstream-input-wrap']) this.el(id).hidden = true;
-            this.el('confirm').textContent = action === 'createBranchAt' ? t('panel.confirm.createBranchAt') : amendAction ? t('panel.confirm.amend') : resolutionAction ? conflict?.resolution === 'delete' ? t('panel.confirm.markDeleted') : t('panel.confirm.markResolved') : action === 'stashDrop' ? t('panel.confirm.stashDrop') : action === 'deleteBranch' ? t('panel.confirm.deleteBranch') : action === 'unsetUpstream' ? t('panel.confirm.unsetUpstream') : action === 'setUpstream' ? t('panel.confirm.setUpstream') : t('panel.html.confirm'); this.el('modal').hidden = false;
+            this.el('confirm').textContent = action === 'syncPush' ? (plan.title === t('panel.actions.syncPush') || plan.title === '同步后推送当前分支') ? t('panel.actions.confirmReplay') : t('panel.actions.confirmPush') : action === 'createBranchAt' ? t('panel.confirm.createBranchAt') : amendAction ? t('panel.confirm.amend') : resolutionAction ? conflict?.resolution === 'delete' ? t('panel.confirm.markDeleted') : t('panel.confirm.markResolved') : action === 'stashDrop' ? t('panel.confirm.stashDrop') : action === 'deleteBranch' ? t('panel.confirm.deleteBranch') : action === 'unsetUpstream' ? t('panel.confirm.unsetUpstream') : action === 'setUpstream' ? t('panel.confirm.setUpstream') : t('panel.html.confirm'); this.el('modal').hidden = false;
         } catch (e) {
             if (!this.closed && epoch === this.epoch && dialogEpoch === this.dialogEpoch && (!(fileAction || selectedStash) || selectionEpoch === this.selectionEpoch) && (!(lineAction || resolutionAction) || diffEpoch === this.diffEpoch)) {
                 this.error(e);
-                if (amendAction) this.el('amend-note').textContent = t('panel.amend.failedKept', { error: e instanceof Error ? e.message : String(e) });
+                const refusal = e instanceof Error ? e.message : String(e);
+                if (action === 'syncPush' && !syncPointers && /includePointers:\s*true|允许推送子模块指针并重新预览/i.test(refusal) && this.details) {
+                    this.syncPointerOffer = { repo: this.repoId, version: this.details.repo.version }; this.el('sync-push-pointers').hidden = false;
+                }
+                if (amendAction) this.el('amend-note').textContent = (e instanceof Error ? e.message : String(e)) + t('panel.actions.amendKept');
                 if (this.inputAction && !this.el('modal').hidden) {
                     const warning = document.createElement('p'); warning.textContent = e instanceof Error ? e.message : String(e);
                     this.el('plan-warnings').replaceChildren(warning);
@@ -3793,7 +3970,9 @@ class Controller {
         this.el('project-update-toggle').focus();
     }
 
-    private async inspectUpdateFailure(row: RepositoryUpdate, action: HelpAction): Promise<void> {
+    // confirmRepreview=false：重新预览照确认偏好处理（有新风险仍弹确认）。expectedScope：上次更新的仓库列表，
+    // 新预览的仓库范围和它不同就一定弹框，让用户核对仓库列表后再确认。
+    private async inspectUpdateFailure(row: RepositoryUpdate, action: HelpAction, confirmRepreview = true, expectedScope?: string[]): Promise<void> {
         if (this.busy || this.planning) return;
         if (!this.el('modal').hidden || (!this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden)) throw new Error(t('panel.updateHelp.closeDialogFirst'));
         if (this.projectUpdateResult) this.closeProjectUpdate();
@@ -3803,19 +3982,112 @@ class Controller {
         if (!repo) throw new Error(t('panel.updateHelp.repoUnreadable'));
         if (this.closed || this.busy || this.planning || !this.el('modal').hidden || (!this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden)) return;
         this.snapshot = snapshot;
+        if (action === 'recover') {
+            if (!row.stashOid) throw new Error(t('panel.actions.oldBackup'));
+            this.updateRecoveryRow = row;
+        }
         await this.selectRepo(repo.id, false);
         if (this.closed || this.repoId !== repo.id || this.busy || this.planning || !this.el('modal').hidden || !this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden) return;
         if (action === 'repreview') {
             if (!this.details || this.details.repo.id !== repo.id) return;
-            await this.prepareWorktreeOperation({ repo: repo.id, version: this.details.repo.version, action: 'updateAll' }, undefined, true);
+            await this.prepareWorktreeOperation({ repo: repo.id, version: this.details.repo.version, action: 'updateAll' }, undefined, confirmRepreview, expectedScope);
+            return;
+        }
+        if (action === 'keepMine' || action === 'useRemote') {
+            const conflicts = row.conflicts;
+            if (!conflicts || !this.details || this.details.repo.id !== repo.id) return;
+            if (this.details.repo.operation || this.details.repo.head !== conflicts.head || (row.branch && this.details.repo.branch !== row.branch))
+                throw new Error(t('panel.actions.mismatch'));
+            await this.prepareWorktreeOperation({ repo: repo.id, version: this.details.repo.version, action: 'updateAll',
+                conflictChoice: { repo: row.id, side: action === 'keepMine' ? 'mine' : 'remote', files: [...conflicts.files], head: conflicts.head, upstream: conflicts.upstream } }, undefined, true);
+            return;
+        }
+        if (action === 'conflicts' || action === 'merge' || action === 'recover') {
+            const active = () => !this.closed && this.repoId === repo.id && !this.busy && !this.planning
+                && this.el('modal').hidden && this.el('amend-modal').hidden && this.el('scope-review-modal').hidden;
+            await this.setMode('working');
+            if (!active() || !this.details || this.details.repo.id !== repo.id) return;
+            if (action === 'conflicts' || action === 'recover') {
+                const file = this.details.repo.files.find(f => f.conflict);
+                if (!file && action === 'recover') { this.renderUpdateRecovery(); return; }
+                if (!file) throw new Error(t('panel.actions.noUnmerged'));
+                await this.showDiff(file.path, 'conflict'); return;
+            }
+            const target = row.mergeAlternative;
+            if (!target || this.details.repo.operation || this.details.repo.branch !== row.branch || this.details.repo.head !== target.head)
+                throw new Error(t('panel.actions.headChanged'));
+            const epoch = this.epoch, version = this.details.repo.version;
+            const sameBranch = () => this.epoch === epoch && this.repoId === repo.id && this.details?.repo.branch === row.branch && this.details?.repo.head === target.head;
+            const sync = await request<SyncPage>('history', repo.id, 0, { kind: 'sync', direction: 'incoming' });
+            if (!active() || !sameBranch()) return;
+            if (sync.state !== 'ready' || sync.relation !== 'diverged' || sync.branch !== row.branch || sync.head !== target.head
+                || sync.upstreamHead !== target.upstream || sync.upstreamRef !== target.trackingRef) throw new Error(t('panel.actions.upstreamChanged'));
+            await this.prepareWorktreeOperation({ repo: repo.id, version, action: 'merge', revision: target.upstream }, sameBranch, true);
             return;
         }
         await this.setMode(action === 'remotes' ? 'working' : action);
+        if (action === 'stash' && !this.closed && this.repoId === repo.id && this.mode === 'stash') {
+            const oid = row.stashOid || /临时\s*stash\s+([a-f0-9]{40}(?:[a-f0-9]{24})?)\s+已保留/i.exec(row.detail)?.[1];
+            if (oid) {
+                const stash = this.stashes.find(s => s.sha === oid);
+                if (!stash) throw new Error(t('panel.actions.stashGone'));
+                await this.selectStash(stash);
+            }
+        }
         if (action === 'remotes' && !this.closed && this.repoId === repo.id && !this.busy && !this.planning && this.el('modal').hidden && this.el('amend-modal').hidden && this.el('scope-review-modal').hidden) {
             this.el('remote-workspace').hidden = false;
             this.el('reflog-workspace').hidden = true; this.clearReflog();
             await this.loadRemotes();
         }
+    }
+
+    private updateRecoveryRow?: RepositoryUpdate;
+    private renderUpdateRecovery(): void {
+        if (!this.updateRecoveryRow) return;
+        const box = this.el('update-recovery'), row = this.updateRecoveryRow, details = this.details;
+        box.hidden = !row || !details || details.repo.id !== row.id;
+        if (!row || !details || details.repo.id !== row.id) return;
+        const state = updateRecoveryState(row, details.repo, details.stashes.some(stash => stash.sha === row.stashOid));
+        const locked = this.busy || this.planning || !this.el('modal').hidden || !this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden;
+        const key = JSON.stringify([row.stashOid, details.repo.version, state, this.currentFile?.path, locked]);
+        if (box.dataset.state === key) return;
+        box.dataset.state = key; box.replaceChildren();
+        const title = document.createElement('strong'); title.textContent = row.id + ' · ' + state.title;
+        const note = document.createElement('p'); note.textContent = state.blocked || (state.conflicts.length
+            ? t('panel.actions.recoverySteps')
+            : t('panel.actions.recoveryCheck'));
+        const backup = document.createElement('small'); backup.textContent = t('panel.actions.backup') + row.stashOid?.slice(0, 12) + t('panel.actions.archived');
+        const actions = document.createElement('div'); actions.className = 'update-help-actions';
+        const button = (label: string, run: () => Promise<void>, disabled = false) => {
+            const control = document.createElement('button'); control.textContent = label; control.disabled = locked || disabled;
+            control.addEventListener('click', () => { void this.guard(run); }); actions.append(control); return control;
+        };
+        const files = document.createElement('div'); files.className = 'update-recovery-files';
+        const openFile = async (name: string) => {
+            if (this.repoId !== row.id || this.updateRecoveryRow !== row) return;
+            await this.setMode('working');
+            if (this.repoId !== row.id || this.updateRecoveryRow !== row || this.closed || this.busy || this.planning) return;
+            await this.showDiff(name, 'conflict');
+        };
+        for (const name of state.conflicts) {
+            const control = document.createElement('button'); control.textContent = (this.currentFile?.path === name ? t('panel.actions.processing') : '') + name; control.disabled = locked;
+            control.addEventListener('click', () => { void this.guard(() => openFile(name)); }); files.append(control);
+        }
+        if (state.conflicts.length) button(t('panel.actions.nextFile'), async () => {
+            const next = state.conflicts.find(name => name !== this.currentFile?.path) || state.conflicts[0]!;
+            await openFile(next);
+        }, !!state.blocked);
+        button(t('panel.actions.reviewIndex'), async () => { await this.setMode('working'); });
+        button(t('panel.actions.showBackup'), () => this.inspectUpdateFailure(row, 'stash'));
+        button(t('panel.actions.recheck'), () => this.inspectUpdateFailure(row, 'recover'));
+        if (!state.conflicts.length && !state.blocked) {
+            const label = document.createElement('label'), check = document.createElement('input'); check.type = 'checkbox'; check.disabled = locked;
+            label.append(check, document.createTextNode(t('panel.actions.reviewed'))); files.append(label);
+            const proceed = button(t('panel.actions.resume'), () => this.inspectUpdateFailure(row, 'repreview', false), true);
+            check.addEventListener('change', () => { proceed.disabled = locked || !check.checked; });
+        }
+        button(t('panel.actions.closeRecovery'), async () => { this.updateRecoveryRow = undefined; box.hidden = true; });
+        box.append(title, note, files, actions, backup);
     }
 
     private generalUpdateFailure?: HTMLElement;
@@ -3833,27 +4105,32 @@ class Controller {
     private renderUpdateFailure(node: HTMLElement, row: RepositoryUpdate, task: Task): void {
         const doc = node.ownerDocument, help = updateFailureHelp(row);
         const details = doc.createElement('details'), summary = doc.createElement('summary');
-        details.className = 'update-help'; details.open = help.action === 'repreview'; summary.textContent = t('panel.updateHelp.summary', { title: help.title });
+        details.className = 'update-help'; details.open = help.action === 'repreview' || help.action === 'recover' || !!row.conflicts; summary.textContent = t('panel.actions.help') + help.title;
         const note = doc.createElement('p'); note.textContent = help.steps;
         const stale = doc.createElement('p'); stale.className = 'update-help-note'; stale.textContent = t('panel.updateHelp.stale');
         const tools = doc.createElement('div'); tools.className = 'update-help-actions';
         const actions: [HelpAction, 'changes' | 'incoming' | 'stash' | 'branch' | 'settings', string][] = [['working', 'changes', t('panel.updateHelp.viewChanges')]];
-        if (help.action !== 'working' && help.action !== 'repreview') actions.push([help.action,
+        if (help.action === 'recover') actions.unshift(['recover', 'changes', t('panel.actions.recover')]);
+        if (help.action !== 'working' && help.action !== 'repreview' && help.action !== 'recover') actions.push([help.action,
             help.action === 'sync' ? 'incoming' : help.action === 'stash' ? 'stash' : help.action === 'remotes' ? 'settings' : 'branch',
             help.action === 'sync' ? t('panel.updateHelp.viewSync') : help.action === 'stash' ? t('panel.updateHelp.viewStash') : help.action === 'remotes' ? t('panel.updateHelp.checkRemotes') : t('panel.updateHelp.checkBranch')]);
+        if (help.action === 'stash' || help.action === 'recover' || row.mergeAlternative || /冲突|未完成操作|conflict|unfinished operation/i.test(help.title)) actions.push(['conflicts', 'changes', t('panel.actions.openConflicts')]);
+        if (row.mergeAlternative) actions.push(['merge', 'incoming', t('panel.actions.mergeUpstream')]);
+        if (row.conflicts) actions.unshift(['keepMine', 'changes', t('panel.actions.keepMine')], ['useRemote', 'incoming', t('panel.actions.takeRemote')]);
         for (const [action, icon, label] of actions) {
             const button = doc.createElement('button'); button.className = 'quiet'; button.textContent = label;
             button.dataset.updateHelp = 'true'; decorateAction(button, icon, label);
             button.addEventListener('click', () => { void this.guard(() => this.inspectUpdateFailure(row, action)); }); tools.append(button);
         }
-        if (help.action === 'repreview' && (task.kind === 'updateAll' || (task.kind === undefined && task.title === t('panel.update.allTitle')))) {
+        if (help.action === 'repreview' && task.title === t('panel.update.allTitle')) {
             const repreview = doc.createElement('button'); repreview.textContent = t('panel.updateHelp.repreview'); repreview.dataset.updateHelp = 'true';
-            repreview.addEventListener('click', () => { void this.guard(() => this.inspectUpdateFailure(row, 'repreview')); });
+            // 范围变化（增删子模块）时 expectedScope 不同，照样弹框；其余情况和「重新预览并继续整体更新」一样按确认偏好。
+            repreview.addEventListener('click', () => { void this.guard(() => this.inspectUpdateFailure(row, 'repreview', false, (task.repositories || []).map(item => item.id))); });
             tools.prepend(repreview);
         }
         const copy = doc.createElement('button'); copy.className = 'quiet'; copy.textContent = t('panel.updateHelp.copy'); decorateAction(copy, 'copy', t('panel.updateHelp.copy'));
         copy.addEventListener('click', () => { void this.guard(async () => {
-            const text = [task.title, updateResultTime(task).label, t('panel.updateHelp.lastFailure'), t('panel.updateHelp.repo', { repo: row.id }), t('panel.updateHelp.branch', { branch: row.branch || t('panel.unknown') }), t('panel.updateHelp.phase', { phase: row.phase }), row.detail, t('panel.updateHelp.logTail'), task.log.slice(-8000)].join('\n');
+            const text = [task.title, updateResultTime(task).label, t('panel.updateHelp.lastFailure'), t('panel.actions.repo') + row.id, t('panel.actions.branch') + (row.branch || t('panel.unknown')), t('panel.actions.phase') + row.phase, row.detail, ...(row.report ? [t('panel.actions.detail'), row.report] : []), t('panel.updateHelp.logTail'), task.log.slice(-8000)].join('\n');
             await navigator.clipboard.writeText(text);
             decorateAction(copy, 'check', t('panel.updateHelp.copied')); setTooltipTitle(copy, t('panel.updateHelp.copied'));
             setTimeout(() => { if (copy.isConnected && !this.closed) { setTooltipTitle(copy, t('panel.updateHelp.copy')); decorateAction(copy, 'copy', t('panel.updateHelp.copy')); } }, 2000);
@@ -3895,8 +4172,12 @@ class Controller {
         }
         const close = this.el<HTMLButtonElement>('project-update-close');
         close.hidden = updating; close.disabled = updating;
+        const reset = this.el<HTMLButtonElement>('project-update-reset');
+        if (reset.hidden !== updating && !updating) { reset.textContent = t('panel.html.project-update-reset'); reset.disabled = false; }
+        reset.hidden = updating;
         box.hidden = !rows || this.projectUpdateHidden === update?.id || !this.el('scope-review-modal').hidden || this.scopeReviewOpening;
         this.renderProjectUpdateButton();
+        this.el('project-update-meter').hidden = !rows?.length;
         const time = update ? updateResultTime(update) : { timestamp: '', label: '' };
         const timestamp = this.el<HTMLTimeElement>('project-update-time');
         timestamp.dateTime = time.timestamp; timestamp.textContent = time.label; timestamp.hidden = !time.label;
@@ -3909,20 +4190,35 @@ class Controller {
             for (const row of rows) {
                 let node = this.projectUpdateRows.get(row.id);
                 if (!node) { node = document.createElement('div'); node.className = 'project-update-row'; node.setAttribute('role', 'listitem'); this.projectUpdateRows.set(row.id, node); this.el('project-update-rows').append(node); }
-                const text = (row.status === 'skipped' && (row.phaseId === 'notRun' || (row.phaseId === undefined && row.phase === t('panel.update.phaseNotRun'))) ? t('panel.update.phaseNotRun') : labels[row.status]) + ' · ' + row.id + (row.branch ? ' · ' + row.branch : '') + '\n' + row.phase + (row.head ? ' · ' + row.head.slice(0, 12) : '') + (row.detail ? '\n' + row.detail : '');
-                if (node.dataset.summary !== text) {
-                    const expanded = node.querySelector('details')?.open || false;
-                    node.textContent = text; node.dataset.summary = text;
+                const text = (row.status === 'skipped' && row.phase === t('panel.update.phaseNotRun') ? t('panel.update.phaseNotRun') : labels[row.status]) + ' · ' + row.id + (row.branch ? ' · ' + row.branch : '') + '\n' + row.phase + (row.head ? ' · ' + row.head.slice(0, 12) : '') + (row.detail ? '\n' + row.detail : '');
+                if (node.dataset.summary !== text + (row.report || '')) {
+                    const expanded = node.querySelector<HTMLDetailsElement>('details.update-help')?.open;
+                    node.textContent = text; node.dataset.summary = text + (row.report || '');
+                    if (row.report) {
+                        // Diverged repositories: skipped/replayed commits with SHAs, or the overlap table that stopped them.
+                        const report = node.ownerDocument.createElement('details'), summary = node.ownerDocument.createElement('summary'), body = node.ownerDocument.createElement('pre');
+                        report.className = 'update-report'; summary.textContent = row.status === 'failed' ? t('panel.actions.divergence') : t('panel.actions.sync'); body.textContent = row.report;
+                        report.append(summary, body); node.append(report);
+                    }
                     if (row.status === 'failed') {
                         this.renderUpdateFailure(node, row, update);
-                        const help = node.querySelector('details'); if (help) help.open = expanded || updateFailureHelp(row).action === 'repreview';
+                        const help = node.querySelector<HTMLDetailsElement>('details.update-help'); if (help) help.open = expanded ?? (['repreview', 'stash', 'recover'].includes(updateFailureHelp(row).action) || !!row.mergeAlternative);
                     }
                 }
                 node.dataset.state = row.status;
             }
-            const done = rows.filter(row => row.status !== 'queued' && row.status !== 'running').length;
+            // Count real repository results, not elapsed time or repositories never executed.
+            const done = rows.filter(row => row.status === 'success' || row.status === 'failed'
+                || (row.status === 'skipped' && row.phase !== t('panel.update.phaseNotRun'))).length;
+            const meter = this.el<HTMLProgressElement>('project-update-meter-bar');
+            meter.max = rows.length || 1;
+            meter.value = done;
+            const count = t('panel.actions.reposDone', { done, total: rows.length });
+            meter.setAttribute('aria-valuetext', count);
+            const meterCount = this.el('project-update-meter-count');
+            if (meterCount.textContent !== count) meterCount.textContent = count;
             this.renderGeneralUpdateFailure(update, rows);
-            const title = update.title + (update.recovery === 'repreview' ? t('panel.update.titleAborted') : update.status === 'success' ? t('panel.update.titleDone') : update.status === 'failed' ? t('panel.update.titlePartial') : ' · ' + done + ' / ' + rows.length);
+            const title = update.title + (update.recovery === 'repreview' ? t('panel.update.titleAborted') : update.status === 'success' ? t('panel.update.titleDone') : update.status === 'failed' ? t('panel.update.titlePartial') : '');
             const text = title + ' · ' + updateResultCounts(rows)
                 + (update.status === 'failed' && !update.recovery && !rows.some(row => row.status === 'failed') ? t('panel.update.projectFailedHint') : '');
             const heading = this.el('project-update-summary');
@@ -3932,7 +4228,7 @@ class Controller {
             this.projectUpdateRows.clear(); this.el('project-update-rows').replaceChildren(); this.projectUpdateTask = '';
         }
         const wasRunning = this.busy;
-        this.busy = task?.status === 'running';
+        this.busy = task?.status === 'running'; this.runningTask = task;
         if (task) {
             this.el('status').textContent = `${task.status === 'running' ? t('panel.status.running') : task.status === 'success' ? t('panel.status.done') : t('panel.status.unfinished')} · ${task.title}`;
             const log = this.el('log');
@@ -3941,11 +4237,13 @@ class Controller {
             if (task.status === 'failed' && wasRunning) log.hidden = false;
             if (task.repositories) log.hidden = true;
             this.el('log-dialog').hidden = log.hidden || !log.textContent;
-        } else this.el('status').textContent = t('panel.status.idle', { count: this.snapshot?.repositories.length || 0 });
+        } else this.el('status').textContent = t('panel.actions.repoCount', { count: this.snapshot?.repositories.length || 0 });
         this.updateButtons();
     }
 
     private updateButtons(): void {
+        this.renderUpdateRecovery();
+        if (this.syncPointerOffer && !this.syncPointerOfferValid()) this.hideSyncPointerOffer();
         const previousElements = this.controlElements, previousDisabled = this.pendingDisabled;
         this.controlElements = previousElements || new Map();
         this.pendingDisabled = new Map();
@@ -3958,12 +4256,37 @@ class Controller {
             setActionHint(auto, (this.remoteFetch.blocked.has(this.repoId) ? t('panel.autoFetch.paused') : this.remoteFetch.enabled ? t('panel.autoFetch.enabled') : t('panel.autoFetch.disabled')) + (checked ? t('panel.autoFetch.lastCheck', { time: new Date(checked).toLocaleTimeString() }) : ''));
 
             this.setDisabled(this.el<HTMLButtonElement>('scope-reviews-open'), this.busy || this.planning);
+            this.setDisabled(this.el<HTMLButtonElement>('repo-info'), this.closed || this.busy || this.planning || !this.details || !this.el('modal').hidden || !this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden);
             for (const button of this.app.querySelectorAll<HTMLButtonElement>('[data-update-help]')) this.setDisabled(button, this.busy || this.planning);
             this.renderCoreLayout();
+            setActionLabel(this.el('push'), this.details && !this.details.repo.upstream ? t('panel.actions.publish') : t('panel.icons.push.name'));
             this.setDisabled(this.el<HTMLSelectElement>('repo-select'), this.busy || this.planning || !this.snapshot || !this.el('modal').hidden || (!this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden));
             this.renderFileComparisonControls();
             this.setDisabled(this.el<HTMLButtonElement>('manage-remotes'), this.busy || this.planning || !this.details || !this.el('modal').hidden || (!this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden));
             for (const button of this.app.querySelectorAll<HTMLButtonElement>('[data-write]')) this.setDisabled(button, this.busy || this.planning || !this.details);
+            const repo = this.details?.repo;
+            const updateButton = this.el<HTMLButtonElement>('update-all');
+            if (this.queuedUpdate || this.updateQueueable()) this.setDisabled(updateButton, false);
+            setControlAttribute(updateButton, 'aria-pressed', this.queuedUpdate ? 'true' : 'false');
+            const updateLabel = updateButton.querySelector('span');
+            const labelText = this.queuedUpdate ? t('panel.actions.queued') : this.busy && this.updateQueueable() ? t('panel.actions.queue') : t('panel.html.update-all.action');
+            if (updateLabel && updateLabel.textContent !== labelText) updateLabel.textContent = labelText;
+            const repositories = this.snapshot?.repositories || [];
+            const pendingUpdates = repositories.filter(item => item.initialized && !item.error && item.upstream && Number.isSafeInteger(item.behind) && item.behind > 0);
+            setControlAttribute(updateButton, 'data-count', pendingUpdates.length > 99 ? '99+' : pendingUpdates.length ? String(pendingUpdates.length) : '');
+            const fetchedAt = this.snapshot?.fetchedAt || {}, now = Date.now();
+            setActionHint(updateButton, projectUpdateHint(repositories, pendingUpdates, fetchedAt, now));
+            setRichTooltip(updateButton, document => projectUpdateView(document, repositories, pendingUpdates, fetchedAt, Date.now()));
+            for (const [id, count] of [['pull', repo?.behind], ['push', repo?.ahead]] as const) {
+                const button = this.el<HTMLButtonElement>(id);
+                const pending = repo?.upstream && !repo.error && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+                setControlAttribute(button, 'data-count', pending !== undefined && pending > 0 ? pending > 99 ? '99+' : String(pending) : '');
+                const hint = !repo?.upstream ? id === 'push' ? t('panel.actions.publishHint') : t('panel.actions.noUpstream')
+                    : t('panel.actions.upstreamCache', { status: pending !== undefined ? t('panel.actions.pending', { action: id === 'pull' ? t('panel.html.pull.span') : t('panel.html.push.span'), count: pending }) : t('panel.actions.countUnavailable') });
+                setActionHint(button, hint + (id === 'pull' ? t('panel.actions.ffOnly') : repo?.upstream ? t('panel.actions.syncPolicy') : t('panel.actions.publishHistory')));
+                this.setDisabled(button, this.busy || this.planning || !repo || !repo.head || !repo.branch || !!repo.error
+                    || (id === 'pull' && !repo.upstream) || (pending === 0));
+            }
             this.setDisabled(this.el<HTMLSelectElement>('branch'), this.busy || this.planning || !this.details || this.repoLoading || !this.el('modal').hidden || !this.el('amend-modal').hidden || !this.el('scope-review-modal').hidden);
             this.renderReflogControls();
             this.renderRemoteControls();
@@ -3985,10 +4308,18 @@ class Controller {
             const conflict = conflictPage ? this.currentDiff?.conflict : undefined;
             setControlValue(this.el('conflict-tools'), 'hidden', !conflictPage);
             this.setDisabled(this.el<HTMLButtonElement>('conflict-reload'), this.busy || this.planning || this.diffLoading || !this.details);
-            setControlValue(this.el('conflict-hint'), 'textContent', conflict?.blockedReason || (this.diffLoading ? t('panel.conflict.loading') : conflict?.resolution === 'delete' ? t('panel.conflict.hintDeleted') : conflict?.resolution === 'content' ? t('panel.conflict.hintContent') : t('panel.conflict.hintReload')));
+            setControlValue(this.el('conflict-hint'), 'textContent', conflict?.blockedReason || (this.diffLoading ? t('panel.conflict.loading') : conflict?.submodule?.choices.length ? t('panel.actions.pointerHelp') : conflict?.resolution === 'delete' ? t('panel.conflict.hintDeleted') : conflict?.resolution === 'content' ? t('panel.conflict.hintContent') : t('panel.conflict.hintReload')));
+            for (const stage of [2, 3] as const) {
+                const button = this.el<HTMLButtonElement>('conflict-stage' + stage);
+                setActionLabel(button, conflict?.recovery ? stage === 2 ? t('panel.actions.takeUpdated') : t('panel.actions.takeLocal') : t('panel.actions.takeStage', { stage }));
+                setControlValue(button, 'hidden', !conflictPage || !conflict?.sideChoices?.includes(stage));
+                this.setDisabled(button, this.getDisabled(button) || this.diffLoading || !conflict?.sideChoices?.includes(stage));
+            }
             setControlValue(this.el('conflict-resolve'), 'hidden', !conflictPage || !conflict?.resolution || !!conflict.blockedReason);
             this.setDisabled(this.el<HTMLButtonElement>('conflict-resolve'), this.getDisabled(this.el<HTMLButtonElement>('conflict-resolve')) || this.diffLoading || !conflict?.resolution || !!conflict.blockedReason);
             setActionLabel(this.el('conflict-resolve'), conflict?.resolution === 'delete' ? t('panel.conflict.previewDeleted') : t('panel.html.conflict-resolve'));
+            for (const button of this.app.querySelectorAll<HTMLButtonElement>('[data-conflict-preview]'))
+                this.setDisabled(button, this.busy || this.planning || this.diffLoading || button.dataset.conflictPreview !== conflict?.version);
             const hasDiffViews = !!this.currentFile && !!this.currentDiff && !conflictPage && this.currentFile.area !== 'tree';
             for (const id of ['patch-tab', 'sides-tab']) { setControlValue(this.el(id), 'hidden', !hasDiffViews); this.setDisabled(this.el<HTMLButtonElement>(id), conflictPage); }
             this.setDisabled(this.el<HTMLButtonElement>('confirm'), this.busy || this.planning || (this.inputAction === 'setUpstream' && !this.inputUpstream) || (this.projectToolConfirmation && this.el<HTMLInputElement>('project-tool-confirm').value !== 'RESET ALL'));
@@ -4013,6 +4344,8 @@ class Controller {
             const worklist = this.worklist(), selectionLocked = this.workingSelectionLocked();
             this.renderFilePagination(this.mode === 'working' ? worklist.visible.length : this.fileTotal);
             const stageCount = selectedPaths(worklist.rendered, this.selected, 'worktree').length;
+            const discardCount = selectedDiscardPaths(worklist.rendered, this.selected).length;
+            const deleteCount = selectedDeletePaths(worklist.rendered, this.selected).length;
             const unstageCount = selectedPaths(worklist.rendered, this.selected, 'index').length;
             const stashCount = selectedWholeFiles(worklist.rendered, this.selected).length;
             const menuRow = this.fileMenuTarget?.workingKey ? worklist.rendered.find(row => row.key === this.fileMenuTarget!.workingKey) : undefined;
@@ -4021,11 +4354,14 @@ class Controller {
             setControlValue(this.el('stage'), 'hidden', pointerRow ? pointerRow.area !== 'worktree' : !ordinary || !stageCount);
             setControlValue(this.el('unstage'), 'hidden', pointerRow ? pointerRow.area !== 'index' : !ordinary || !unstageCount);
             setControlValue(this.el('stash-selected'), 'hidden', !ordinary || !stashCount);
-            setControlValue(this.el('discard-files'), 'hidden', !ordinary || !stageCount);
+            setControlValue(this.el('discard-files'), 'hidden', !ordinary || !discardCount);
+            setControlValue(this.el('file-menu-delete'), 'hidden', !ordinary || !deleteCount);
+            this.setDisabled(this.el<HTMLButtonElement>('file-menu-delete'), selectionLocked || !deleteCount || this.mode !== 'working');
+            setActionLabel(this.el('file-menu-delete'), deleteCount > 1 ? t('panel.actions.deleteCount', { count: deleteCount }) : t('panel.html.file-menu-delete'));
             setActionLabel(this.el('stash-selected'), t('panel.actions.stashSelected', { count: stashCount }));
             this.setDisabled(this.el<HTMLButtonElement>('stash-selected'), this.getDisabled(this.el<HTMLButtonElement>('stash-selected')) || selectionLocked || !stashCount);
-            this.setDisabled(this.el<HTMLButtonElement>('discard-files'), selectionLocked || !stageCount || this.mode!=='working');
-            setActionLabel(this.el('discard-files'), t('panel.actions.discardFiles', { count: stageCount }));
+            this.setDisabled(this.el<HTMLButtonElement>('discard-files'), selectionLocked || !discardCount || this.mode!=='working');
+            setActionLabel(this.el('discard-files'), t('panel.actions.discardFiles', { count: discardCount }));
             setActionLabel(this.el('stage'), t('panel.actions.stage', { count: stageCount })); setActionLabel(this.el('unstage'), t('panel.actions.unstage', { count: unstageCount }));
             this.setDisabled(this.el<HTMLButtonElement>('stage'), this.getDisabled(this.el<HTMLButtonElement>('stage')) || selectionLocked || !stageCount);
             this.setDisabled(this.el<HTMLButtonElement>('unstage'), this.getDisabled(this.el<HTMLButtonElement>('unstage')) || selectionLocked || !unstageCount);

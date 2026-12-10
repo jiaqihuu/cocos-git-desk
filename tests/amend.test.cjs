@@ -116,7 +116,7 @@ test('message-only amend preserves tree parents and original author while retain
         assert.notEqual(tip(repo), old); assert.equal(after.tree, before.tree);
         assert.equal(after.author, before.author); assert.deepEqual(after.parents, before.parents);
         assert.equal(after.message, message); assert.equal(git(repo, 'diff', '--cached', '--name-only'), '');
-        noWorktreeHooks(editor);
+        assert.deepEqual(editor.calls, [], 'only the message changes, so nothing in the editor is asked');
     }
 });
 
@@ -246,8 +246,12 @@ test('configuration included configuration cached refs and operation metadata ar
 });
 
 test('unsaved editor content blocks both preview and execution with no worktree hooks', async t => {
-    const { repo, desk, editor } = await fixture(t), old = tip(repo), before = entries(repo);
-    editor.dirty = true; await assert.rejects(plan(desk, repo), /unsaved scene/);
+    const { repo, desk, editor } = await fixture(t), old = tip(repo);
+    // With nothing staged only the message is rewritten, and unsaved edits in Creator are no part of that.
+    editor.dirty = true; assert.deepEqual((await plan(desk, repo)).paths, []); assert.deepEqual(editor.calls, []);
+    await write(repo, 'file.txt', 'staged for the amended commit\n'); git(repo, 'add', '--', 'file.txt');
+    const before = entries(repo);
+    await assert.rejects(plan(desk, repo), /unsaved scene/);
     editor.dirty = false; const preview = await plan(desk, repo); editor.dirty = true;
     const result = await finish(desk, preview); assert.equal(result.status, 'failed', result.log);
     assert.equal(tip(repo), old); assert.deepEqual(entries(repo), before); noWorktreeHooks(editor);
@@ -255,7 +259,9 @@ test('unsaved editor content blocks both preview and execution with no worktree 
 
 test('changes while the editor check is pending are rechecked before the commit command', async t => {
     for (const mode of ['index', 'remote', 'config']) {
-        const { repo, desk, editor } = await fixture(t), old = tip(repo), preview = await plan(desk, repo);
+        const { repo, desk, editor } = await fixture(t), old = tip(repo);
+        await write(repo, 'file.txt', 'staged for the amended commit\n'); git(repo, 'add', '--', 'file.txt');
+        const preview = await plan(desk, repo);
         editor.onCheck = async () => {
             editor.onCheck = undefined;
             if (mode === 'index') { await write(repo, 'new.txt', 'staged during editor check\n'); git(repo, 'add', '--', 'new.txt'); }

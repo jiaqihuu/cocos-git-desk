@@ -7,6 +7,14 @@ export function setTooltipTitle(element: HTMLElement, text: string): void {
     else if (element.title !== text) element.title = text;
 }
 
+// 少数按钮的悬停内容要分主次排版：登记一个构建函数，气泡显示时用它代替纯文本；
+// 纯文本标题照旧保留，给读屏和不认识排版的地方用。
+export type RichTooltip = (document: Document) => Node;
+const richTooltips = new WeakMap<HTMLElement, RichTooltip>();
+export function setRichTooltip(element: HTMLElement, build: RichTooltip | undefined): void {
+    if (build) richTooltips.set(element, build); else richTooltips.delete(element);
+}
+
 export class PanelTooltips {
     private readonly window: Window;
     private readonly bubble: HTMLDivElement;
@@ -71,7 +79,9 @@ export class PanelTooltips {
     private show(): void {
         const target = this.target;
         if (this.closed || !target?.isConnected || target.closest('[hidden]')) { this.dismiss(); return; }
-        this.bubble.textContent = tooltipTitle(target); this.bubble.hidden = false;
+        const rich = richTooltips.get(target);
+        if (rich) this.bubble.replaceChildren(rich(this.app.ownerDocument)); else this.bubble.textContent = tooltipTitle(target);
+        this.bubble.classList.toggle('gd-tooltip-rich', !!rich); this.bubble.hidden = false;
         const described = (target.getAttribute('aria-describedby') || '').split(' ').filter(Boolean);
         if (!described.includes(this.bubble.id)) target.setAttribute('aria-describedby', [...described, this.bubble.id].join(' '));
         this.position();

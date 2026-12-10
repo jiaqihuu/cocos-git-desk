@@ -1,5 +1,4 @@
 const { test } = require('node:test');
-const { windows, portableName, exoticNames, posixModes, linkTarget } = require('./platform.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -95,8 +94,20 @@ test('rewrite and include sources are read-only and sensitive URLs never enter o
     assert.doesNotMatch(JSON.stringify(await page(f)), /top-secret|token=secret/);
     git(f.repo, 'config', 'remote.origin.url', 'https://host/repo');
     git(f.repo, 'config', 'url.ssh://git@host/.insteadOf', 'https://host/');
-    let state = await page(f); assert.equal(state.canAdd, false); assert.match(state.reason, /重写/);
-    git(f.repo, 'config', '--unset', 'url.ssh://git@host/.insteadOf');
+    git(f.repo, 'remote', 'add', 'other', 'https://elsewhere.invalid/repo.git');
+    // URL 重写只影响命中前缀的远端：origin 只读，other 和新增远端照常可用，但新地址不能落在重写前缀下。
+    let state = await page(f); assert.equal(state.canAdd, true);
+    const [origin, other] = state.entries;
+    assert.equal(origin.name, 'origin'); assert.equal(origin.editable, false); assert.match(origin.reason, /重写/);
+    assert.equal(other.name, 'other'); assert.equal(other.editable, true, other.reason);
+    await assert.rejects(preview(f, 'setRemoteUrl', { url: 'https://host/next' }), /重写/);
+    await assert.rejects(preview(f, 'addRemote', { remote: 'third', url: 'https://host/third' }), /重写/);
+    const moved = await f.desk.prepare({ repo: '.', version: state.repoVersion, remoteVersion: state.remoteVersion, action: 'setRemoteUrl', remote: 'other', url: 'https://elsewhere.invalid/moved.git' });
+    assert.equal((await finish(f, moved)).status, 'success');
+    assert.equal(git(f.repo, 'config', 'remote.other.url'), 'https://elsewhere.invalid/moved.git');
+    git(f.repo, 'config', 'url.ssh://git@host/.pushInsteadOf', 'https://elsewhere.invalid/');
+    assert.equal((await page(f)).entries[1].editable, false, 'pushInsteadOf 同样只影响命中前缀的远端');
+    git(f.repo, 'config', '--unset', 'url.ssh://git@host/.insteadOf'); git(f.repo, 'config', '--unset', 'url.ssh://git@host/.pushInsteadOf'); git(f.repo, 'remote', 'remove', 'other');
     const included = path.join(f.base, 'included'); await fs.writeFile(included, '[user]\n name = other\n'); git(f.repo, 'config', 'include.path', included);
     state = await page(f); assert.equal(state.canAdd, false); assert.match(state.reason, /include/);
 });
@@ -138,7 +149,7 @@ test('temporary Git edit failure leaves original config intact and removes owned
 test('file mode is preserved and linked config is refused without touching its target', async t => {
     const f = await fixture(t); await fs.chmod(f.config, 0o600);
     const task = await finish(f, await preview(f, 'setRemoteUrl', { url: 'https://host/new' })); assert.equal(task.status, 'success', task.log);
-    if (posixModes) assert.equal((await fs.stat(f.config)).mode & 0o777, 0o600);
+    assert.equal((await fs.stat(f.config)).mode & 0o777, 0o600);
     const target = path.join(f.base, 'linked-config'); await fs.rename(f.config, target); await fs.symlink(target, f.config);
     const before = await fs.readFile(target); await assert.rejects(page(f), /普通非链接/); assert.deepEqual(await fs.readFile(target), before);
 });

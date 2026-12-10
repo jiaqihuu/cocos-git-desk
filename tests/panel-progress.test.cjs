@@ -134,3 +134,17 @@ test('failed completion expands reasons once, and skipped results are hidden wit
     c.renderTask({ ...task('success'), repositories: [{ id: '.', status: 'skipped', phase: '跳过', detail: '' }] });
     assert.equal(box.hidden, true);
 });
+
+test('a project update keeps its repository list collapsed so the confirmation fits; other project tools still expand it', () => {
+    const c = fixture(); c.warningPreferences = { read: () => [], confirmedUpdate: () => true };
+    const plan = { token: 'preview', description: '', paths: [], repositories: ['. · dev', 'module · dev'], warnings: [], generalWarnings: ['规则'], repeatConfirmationKey: 'k' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+        c.el('plan-repositories-wrap').open = true;
+        c.renderPlanWarnings(plan, 'updateAll');
+        assert.equal(c.el('plan-repositories-wrap').open, false);
+        assert.equal(c.el('plan-repositories-wrap').hidden, false);
+        assert.equal(c.el('plan-repositories-count').textContent, '仓库 · 2');
+        c.renderPlanWarnings(plan, 'forkSmartGit');
+        assert.equal(c.el('plan-repositories-wrap').open, true);
+    }
+});

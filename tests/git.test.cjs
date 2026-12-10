@@ -1,9 +1,9 @@
 const { test } = require('node:test');
-const { windows, portableName, exoticNames, posixModes, linkTarget } = require('./platform.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { readFileSync, existsSync } = require('node:fs');
 const { GitDesk, parseStatus } = require('../dist/git');
 
 const work = path.resolve(__dirname, '../.test-work');
@@ -56,7 +56,7 @@ test('porcelain handles renames, conflicts, unicode and newlines', () => {
 
 test('unborn repository supports stage, unstage and first commit; literal paths stay literal', async t => {
     const { repo, desk } = await fixture(t, false);
-    const name = portableName(':(glob)* 中文\nfile.ts');
+    const name = ':(glob)* 中文\nfile.ts';
     await fs.writeFile(path.join(repo, name), 'content\n'); await fs.writeFile(path.join(repo, name + '.meta'), '{}\n');
     const p = await plan(desk, 'stage', { paths: [name] }); assert.deepEqual(p.paths, [name, name + '.meta']);
     assert.equal((await finish(desk, p)).status, 'success');
@@ -204,6 +204,34 @@ test('recursive submodules are separate repos; pointer stage requires explicit o
     assert.match(git(repo, 'diff', '--cached'), /Subproject commit/);
 });
 
+test('pull includePointers only lets a local pointer drift through when the incoming commits move that gitlink', async t => {
+    const { repo, base, desk } = await fixture(t);
+    const child = path.join(base, 'child'); await init(child);
+    const commits = [];
+    for (const n of ['a', 'b', 'c']) { await fs.writeFile(path.join(child, 'leaf'), n); git(child, 'add', '.'); git(child, 'commit', '-m', n); commits.push(git(child, 'rev-parse', 'HEAD')); }
+    git(child, 'checkout', '-q', commits[0]);
+    git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', child, 'module'); git(repo, 'commit', '-am', 'module');
+    const remote = path.join(base, 'remote.git'); git(base, 'init', '--bare', remote); git(repo, 'remote', 'add', 'origin', remote); await perform(desk, 'push', { remote: 'origin' });
+    // Someone else moves the pointer to c (no submodule checkout needed for that) and pushes.
+    const peer = path.join(base, 'peer'); git(base, 'clone', '-b', 'dev', remote, peer); git(peer, 'config', 'user.name', 'Peer'); git(peer, 'config', 'user.email', 'peer@example.invalid'); git(peer, 'config', 'commit.gpgSign', 'false');
+    git(peer, 'update-index', '--cacheinfo', '160000,' + commits[2] + ',module'); git(peer, 'commit', '-m', 'move pointer'); git(peer, 'push');
+    git(repo, 'fetch', 'origin');
+    // Locally the submodule checkout drifted to b without staging the pointer.
+    git(path.join(repo, 'module'), 'checkout', '-q', commits[1]);
+    assert.equal(git(repo, 'status', '--porcelain'), ' M module');
+    await assert.rejects(plan(desk, 'pull'), /includePointers/);
+    const allowed = await plan(desk, 'pull', { includePointers: true });
+    assert.match(allowed.warnings.join('\n'), /只更新父仓库记录的指针/);
+    await finish(desk, allowed); assert.equal(desk.task().status, 'success', desk.task().log);
+    assert.equal(git(repo, 'rev-parse', 'HEAD:module'), commits[2], 'the parent pointer moved with the fast-forward');
+    assert.equal(git(path.join(repo, 'module'), 'rev-parse', 'HEAD'), commits[1], 'the submodule checkout was not touched');
+    // A staged pointer still refuses, with or without the option.
+    git(peer, 'update-index', '--cacheinfo', '160000,' + commits[0] + ',module'); git(peer, 'commit', '-m', 'pointer back'); git(peer, 'push'); git(repo, 'fetch', 'origin');
+    git(repo, 'add', 'module');
+    await assert.rejects(plan(desk, 'pull', { includePointers: true }), /已暂存/);
+    await assert.rejects(plan(desk, 'pull'), /已暂存/);
+});
+
 test('uninitialized submodules can be synchronized without touching unrelated repositories', async t => {
     const { repo, base, calls } = await fixture(t);
     const child = path.join(base, 'child'); await init(child); await fs.writeFile(path.join(child, 'leaf'), 'leaf'); git(child, 'add', '.'); git(child, 'commit', '-m', 'leaf');
@@ -212,7 +240,7 @@ test('uninitialized submodules can be synchronized without touching unrelated re
     const desk = new GitDesk(clone, path.join(base, 'cache'), { async checkEditor() {}, async beforeWorktreeChange() { calls.before++; }, async afterWorktreeChange() { calls.after++; } });
     assert.equal((await desk.snapshot(true)).repositories[1].initialized, false);
     await fs.writeFile(path.join(clone, 'unrelated.txt'), 'edit');
-    await assert.rejects(plan(desk, 'syncSubmodules'), /有本地改动/, 'syncing everything still needs a clean parent');
+    assert.ok(await plan(desk, 'syncSubmodules'), 'plain edits in the parent do not block syncing submodules');
     await assert.rejects(plan(desk, 'syncSubmodules', { paths: ['modules/nope'] }), /不是当前仓库的子模块/);
     const named = await plan(desk, 'syncSubmodules', { paths: ['modules/child'] }); assert.deepEqual(named.paths, ['modules/child']); assert.match(named.title, /指定子模块/);
     await perform(desk, 'syncSubmodules', { paths: ['modules/child'] }); assert.equal((await desk.snapshot(true)).repositories[1].initialized, true); assert.equal(calls.before, calls.after);
@@ -305,7 +333,7 @@ test('stash saves all requested files, previews each area, restores the index an
     await fs.writeFile(path.join(repo, '.gitignore'), 'ignored.log\n'); git(repo, 'add', '.gitignore'); git(repo, 'commit', '-m', 'ignore log');
     await fs.writeFile(path.join(repo, 'file.txt'), 'staged\n'); git(repo, 'add', 'file.txt');
     await fs.writeFile(path.join(repo, 'file.txt'), 'working\n');
-    const added = portableName('新 文件\n.txt');
+    const added = '新 文件\n.txt';
     await fs.writeFile(path.join(repo, added), 'new\n'); await fs.writeFile(path.join(repo, added + '.meta'), '{}\n');
     await fs.writeFile(path.join(repo, 'ignored.log'), 'keep ignored\n');
     const preview = await plan(desk, 'stashPush', { includeUntracked: true, message: '保存工作' });
@@ -433,7 +461,7 @@ test('remote ref changes after preview do not create or switch a local branch', 
     assert.equal(git(repo, 'branch', '--show-current'), 'dev'); assert.equal(git(repo, 'for-each-ref', 'refs/heads/feature/topic'), '');
 });
 
-test('Creator adapter blocks worktree changes in Prefab mode even when both dirty queries return false', async t => {
+test('Creator adapter blocks worktree changes in Prefab mode even when both dirty queries return false, unless the change touches nothing', async t => {
     const { repo } = await fixture(t);
     const previousEditor = globalThis.Editor;
     let prefab = true;
@@ -441,9 +469,11 @@ test('Creator adapter blocks worktree changes in Prefab mode even when both dirt
         Project: { path: repo },
         // No debug preview tab: unload would otherwise leave its reopen marker in this extension's real .cache.
         Panel: { has: async name => name !== 'cocos-git-desk.debug-preview', open: async () => true, close: async () => {} },
-        Message: { async request(target, method) {
+        Message: { addBroadcastListener() {}, removeBroadcastListener() {}, async request(target, method) {
             if (target === 'scene' && method === 'query-dirty') return false;
             if (target === 'scene' && method === 'multi-scene-query') return [{ uuid: 'fixture-scene', name: 'Fixture', dirty: false, type: prefab ? 'prefab' : 'scene' }];
+            if (target === 'scene' && method === 'query-current-scene') return 'fixture-scene';
+            if (target === 'asset-db' && method === 'query-asset-info') return { uuid: 'fixture-scene', url: 'db://assets/Fixture.prefab' };
             throw new Error('Unexpected editor call: ' + target + '/' + method);
         } },
     };
@@ -451,15 +481,29 @@ test('Creator adapter blocks worktree changes in Prefab mode even when both dirt
     try {
         await main.methods.open();
         const snapshot = await main.methods.snapshot(true); assert.equal(snapshot.ok, true);
+        // 在当前提交上新建分支不改任何文件：Prefab 编辑模式下也放行，计划里点名正在编辑的 Prefab。
         const request = { action: 'createBranch', repo: '.', version: snapshot.data.repositories[0].version, branch: 'feature/new' };
-        const blocked = await main.methods.prepare(request); assert.equal(blocked.ok, false); assert.match(blocked.error, /退出 Prefab/);
+        // 写类面板消息只认本扩展面板的会话号：没带、带错都不执行。
+        const session = { gitDeskPanelSession: readFileSync(path.resolve(__dirname, '../.cache/panel-session'), 'utf8') };
+        for (const extra of [[], [{ gitDeskPanelSession: 'guess' }], [null]]) {
+            const refused = await main.methods.prepare(request, ...extra);
+            assert.equal(refused.ok, false); assert.equal(refused.code, 'PANEL_SESSION_REQUIRED'); assert.match(refused.error, /没有执行/);
+        }
+        const refusedExecute = await main.methods.execute('any-token', true); assert.equal(refusedExecute.code, 'PANEL_SESSION_REQUIRED');
+        const touchesNothing = await main.methods.prepare(request, session); assert.equal(touchesNothing.ok, true, touchesNothing.error);
+        assert.ok(touchesNothing.data.warnings.some(warning => /Fixture\.prefab 在 Creator 里正在 Prefab 编辑，这次操作不改它/.test(warning)), touchesNothing.data.warnings.join('\n'));
+        // 不按路径判断的工作区操作（这里是 Stash）仍要求退出 Prefab 编辑。
+        await fs.writeFile(path.join(repo, 'file.txt'), 'dirty\n');
+        const stash = { action: 'stashPush', repo: '.', version: (await main.methods.snapshot(true)).data.repositories[0].version };
+        const blocked = await main.methods.prepare(stash, session); assert.equal(blocked.ok, false); assert.match(blocked.error, /退出 Prefab/);
         prefab = false;
-        const permitted = await main.methods.prepare(request); assert.equal(permitted.ok, true);
+        const permitted = await main.methods.prepare(stash, session); assert.equal(permitted.ok, true);
         assert.equal(git(repo, 'branch', '--show-current'), 'dev');
     } finally {
         await main.unload();
         if (previousEditor === undefined) delete globalThis.Editor; else globalThis.Editor = previousEditor;
     }
+    assert.equal(existsSync(path.resolve(__dirname, '../.cache/panel-session')), false, '卸载后会话号文件要删掉');
 });
 
 const indexBytes = (repo, name) => execFileSync('git', ['show', ':' + name], { cwd: repo });
@@ -531,7 +575,7 @@ test('line operations preserve literal paths, CRLF, EOF and whitespace despite G
     for (const ending of ['\n', '\r\n', '']) {
         const { repo, desk } = await fixture(t, false);
         git(repo, 'config', 'core.autocrlf', 'false'); git(repo, 'config', 'apply.whitespace', 'fix');
-        const name = portableName(':(glob)* 中文\nfile.txt'), before = 'before' + ending, after = 'after  ' + ending;
+        const name = ':(glob)* 中文\nfile.txt', before = 'before' + ending, after = 'after  ' + ending;
         await fs.writeFile(path.join(repo, name), before); git(repo, '--literal-pathspecs', 'add', '--', name); git(repo, 'commit', '-m', 'seed');
         await fs.writeFile(path.join(repo, name), after);
         let lines = await lineSelection(desk, name, 'worktree'); await perform(desk, 'stageLines', { lines });
@@ -573,8 +617,7 @@ test('unsupported files report a line-operation reason and cannot submit a forge
     await fs.rm(path.join(repo, 'removed.txt'));
     git(repo, 'mv', 'rename.txt', 'renamed.txt');
     await fs.writeFile(path.join(repo, 'new.txt'), 'new\n');
-    // chmod sets no executable bit on Windows, so mode.txt has no change to report there.
-    for (const name of ['binary.bin', 'encoded.txt', 'filtered.txt', ...(posixModes ? ['mode.txt'] : []), 'removed.txt', 'new.txt', 'renamed.txt']) {
+    for (const name of ['binary.bin', 'encoded.txt', 'filtered.txt', 'mode.txt', 'removed.txt', 'new.txt', 'renamed.txt']) {
         await desk.snapshot(true);
         const diff = await desk.diff({ repo: '.', path: name, area: name === 'renamed.txt' ? 'index' : 'worktree' });
         assert.equal(diff.partial, undefined, name); assert.ok(diff.partialReason, name);

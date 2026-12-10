@@ -208,3 +208,21 @@ test('plans from an older backend or with a different range still open confirmat
         assert.deepEqual(f.calls.map(x => x.method), ['prepare']); assert.equal(f.c.el('modal').hidden, false);
     }
 });
+
+test('delete sends the selected on-disk files, refreshes after the trash, and reports a refusal', async () => {
+    for (const reply of [{ cancelled: true, trashed: [], failed: [] }, { cancelled: false, trashed: ['/p/a'], failed: [] }, { cancelled: false, trashed: [], failed: [{ file: 'a', reason: '权限不足' }] }]) {
+        const f = fixture(async () => ({ ok: true, data: reply })); prepareState(f.c);
+        Object.assign(f.c, { fileMenuTarget: { repo: '.', file: 'a', version: 'v1', selection: 1, workingKey: 'worktree:a' }, closeFileMenu() { this.menuClosed = true; },
+            worklist: () => ({ rendered: [{ key: 'worktree:a', area: 'worktree', selectable: true, file: { path: 'a', index: '?', worktree: '?' } }] }) });
+        await f.c.trashFiles();
+        assert.equal(f.calls[0].method, 'delete-files');
+        assert.deepEqual(Array.from(f.calls[0].args[1]), ['a']);
+        assert.equal(f.c.menuClosed, true);
+        assert.equal(f.c.refreshes, reply.cancelled ? 0 : 1);
+        if (reply.failed.length) assert.match(f.c.lastError, /没能移到回收站/); else assert.equal(f.c.lastError, undefined);
+        assert.equal(f.c.selected.size, reply.trashed.length ? 0 : 1);
+    }
+    const f = fixture(); prepareState(f.c);
+    Object.assign(f.c, { fileMenuTarget: { repo: '.', file: 'a', version: 'old', selection: 1, workingKey: 'worktree:a' }, closeFileMenu() {} });
+    await assert.rejects(f.c.trashFiles(), /状态或选择已变化/); assert.equal(f.calls.length, 0);
+});

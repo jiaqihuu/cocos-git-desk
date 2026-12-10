@@ -1,6 +1,7 @@
+import { t } from './i18n';
 // Semantic difference between two versions of a Creator serialized asset (.prefab / .scene): nodes by
 // path, components by type, properties with node and asset references resolved to readable labels.
-import { t, MessageError } from './i18n';
+export declare const gitDeskModuleRevision: string | undefined;
 export interface SerializedObject { __type__?: string; [key: string]: unknown; }
 interface Ref { __id__: number; }
 export interface PrefabDiffOptions { limit?: number; labelAsset?: (uuid: string) => string | undefined; labelType?: (type: string) => string | undefined; }
@@ -10,7 +11,7 @@ export interface PropertyChange { node: string; component?: string; property: st
 export interface AssetUse { uuid: string; label?: string; before: number; after: number; }
 export interface PrefabDiff { left: { nodes: number; components: number }; right: { nodes: number; components: number }; nodes: NodeChange[]; components: ComponentChange[]; properties: PropertyChange[]; assets: AssetUse[]; truncated: boolean; summary: string; }
 
-interface NodeEntry { index: number; name: string; parent: string | null; stableId: string; components: { index: number; type: string; key: string }[]; mounted: { index: number; type: string; key: string; node: string }[]; }
+interface NodeEntry { index: number; name: string; parent: string | null; stableId: string; fileId: string; components: { index: number; type: string; key: string }[]; mounted: { index: number; type: string; key: string; node: string }[]; }
 interface Model { objects: SerializedObject[]; nodes: Map<string, NodeEntry>; pathOf: Map<number, string>; componentOf: Map<number, { node: string; key: string }>; uuids: Map<string, number>; types: Set<string>; }
 
 const NODE_TYPES = new Set(['cc.Node', 'cc.Scene']);
@@ -22,8 +23,8 @@ const isAssetRef = (value: unknown): value is { __uuid__: string } => !!value &&
 
 export function parseSerialized(text: string): SerializedObject[] {
     let value: unknown;
-    try { value = JSON.parse(text); } catch { throw new MessageError('common.prefabNotJson'); }
-    if (!Array.isArray(value) || !value.every(item => item && typeof item === 'object' && !Array.isArray(item))) throw new MessageError('common.prefabNotSerialized');
+    try { value = JSON.parse(text); } catch { throw new Error(t('common.prefabNotJson')); }
+    if (!Array.isArray(value) || !value.every(item => item && typeof item === 'object' && !Array.isArray(item))) throw new Error(t('common.prefabNotSerialized'));
     return value as SerializedObject[];
 }
 // Creator's compressed uuid: a hex head (5 characters for component class ids in serialized files, 2 for
@@ -52,10 +53,18 @@ export function collectReferences(sides: SerializedObject[][]): { uuids: string[
 
 export function buildModel(objects: SerializedObject[], options: PrefabDiffOptions = {}): Model {
     const model: Model = { objects, nodes: new Map(), pathOf: new Map(), componentOf: new Map(), uuids: new Map(), types: new Set() };
+    const fileId = (object: SerializedObject): string => {
+        const info = isRef(object._prefab) ? objects[object._prefab.__id__] : undefined;
+        return info && typeof info.fileId === 'string' ? info.fileId : '';
+    };
+    // Instance roots of one prefab all carry that prefab's PrefabInfo fileId, so it cannot tell them apart; the fileId
+    // of their own PrefabInstance can.
     const stableId = (object: SerializedObject): string => {
         if (typeof object._id === 'string' && object._id) return 'id:' + object._id;
         const info = isRef(object._prefab) ? objects[object._prefab.__id__] : undefined;
-        return info && typeof info.fileId === 'string' && info.fileId ? 'file:' + info.fileId : '';
+        const instance = info && isRef(info.instance) ? objects[info.instance.__id__] : undefined;
+        if (instance && typeof instance.fileId === 'string' && instance.fileId) return 'instance:' + instance.fileId;
+        return fileId(object) ? 'file:' + fileId(object) : '';
     };
     const visit = (index: number, parentPath: string | null, siblings: Map<string, number>) => {
         const object = objects[index];
@@ -92,7 +101,7 @@ export function buildModel(objects: SerializedObject[], options: PrefabDiffOptio
                 mounted.push({ index: ref.__id__, type, key, node }); model.componentOf.set(ref.__id__, { node, key }); model.types.add(type);
             }
         }
-        model.nodes.set(path, { index, name: base, parent: parentPath, stableId: stableId(object), components, mounted });
+        model.nodes.set(path, { index, name: base, parent: parentPath, stableId: stableId(object), fileId: fileId(object), components, mounted });
         const childSiblings = new Map<string, number>();
         for (const ref of Array.isArray(object._children) ? object._children : []) if (isRef(ref)) visit(ref.__id__, path, childSiblings);
     };
@@ -147,6 +156,48 @@ function prefabEntries(model: Model, object: SerializedObject, options: PrefabDi
     }
     return entries;
 }
+export interface ClearedReference { node: string; component: string; property: string; was: string; }
+// References to a node or a component that an older version of a file held in a component property and a newer version
+// holds as null. A reference into a nested prefab instance is stored as a target override with the property itself
+// null, so those are not counted. Only components that both versions have on the same node path are compared.
+export function clearedReferences(leftObjects: SerializedObject[], rightObjects: SerializedObject[], limit = 20): { total: number; items: ClearedReference[]; comparedComponents: number; unmatchedComponents: number } {
+    const left = buildModel(leftObjects), right = buildModel(rightObjects);
+    const overridden = new Set<string>();
+    for (const object of rightObjects) if (object?.__type__ === 'cc.TargetOverrideInfo' && isRef(object.source) && Array.isArray(object.propertyPath)) overridden.add(object.source.__id__ + '|' + object.propertyPath.join('.'));
+    const local = (model: Model, value: unknown): boolean => isRef(value) && (model.pathOf.has(value.__id__) || model.componentOf.has(value.__id__));
+    const items: ClearedReference[] = [];
+    let total = 0, comparedComponents = 0;
+    const walk = (a: unknown, b: unknown, path: string[], depth: number, hit: (path: string[], was: Ref) => void): void => {
+        if (local(left, a)) { if (b === null) hit(path, a as Ref); return; }
+        if (depth > 8 || !a || !b || typeof a !== 'object' || typeof b !== 'object' || isAssetRef(a)) return;
+        // Values such as click events are objects of their own, reached through an id on each side.
+        if (isRef(a)) { if (isRef(b) && !local(right, b)) walk(leftObjects[a.__id__], rightObjects[b.__id__], path, depth + 1, hit); return; }
+        if (Array.isArray(a) !== Array.isArray(b)) return;
+        if (Array.isArray(a)) { if (a.length === (b as unknown[]).length) a.forEach((item, index) => walk(item, (b as unknown[])[index], [...path, String(index)], depth + 1, hit)); return; }
+        for (const [key, item] of Object.entries(a)) if (key in b) walk(item, (b as Record<string, unknown>)[key], [...path, key], depth + 1, hit);
+    };
+    for (const [path, entry] of right.nodes) {
+        const other = left.nodes.get(path);
+        if (!other) continue;
+        const before = new Map(other.components.map(item => [item.key, item]));
+        for (const component of entry.components) {
+            const from = before.get(component.key);
+            if (!from) continue;
+            comparedComponents++;
+            const c = leftObjects[from.index]!, d = rightObjects[component.index]!;
+            for (const field of Object.keys(c)) {
+                if (SKIP_COMPONENT.has(field) || !(field in d)) continue;
+                walk(c[field], d[field], [field], 0, (at, was) => {
+                    if (overridden.has(component.index + '|' + at.join('.'))) return;
+                    total++;
+                    if (items.length < limit) items.push({ node: path, component: component.key, property: at.join('.'), was: String(normalize(left, was, {})) });
+                });
+            }
+        }
+    }
+    const priorComponents = [...left.nodes.values()].reduce((count, node) => count + node.components.length + node.mounted.length, 0);
+    return { total, items, comparedComponents, unmatchedComponents: priorComponents - comparedComponents };
+}
 const clip = (value: unknown): unknown => { const text = JSON.stringify(value) ?? 'undefined'; return text.length > TEXT_LIMIT ? text.slice(0, TEXT_LIMIT) + '…' : value; };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -161,14 +212,15 @@ export function diffSerialized(leftObjects: SerializedObject[], rightObjects: Se
     for (const path of right.nodes.keys()) if (left.nodes.has(path)) { pairs.set(path, path); usedLeft.add(path); }
     const leftById = new Map<string, string>();
     for (const [path, entry] of left.nodes) if (entry.stableId && !usedLeft.has(path)) leftById.set(entry.stableId, path);
-    for (const [path, entry] of right.nodes) {
-        if (pairs.has(path) || !entry.stableId) continue;
-        const from = leftById.get(entry.stableId);
-        if (from === undefined || usedLeft.has(from)) continue;
+    const pair = (path: string, entry: NodeEntry, from: string | undefined) => {
+        if (from === undefined || usedLeft.has(from)) return;
         pairs.set(path, from); usedLeft.add(from);
         const fromEntry = left.nodes.get(from)!;
         nodes.push({ kind: fromEntry.parent === entry.parent || (fromEntry.parent !== null && entry.parent !== null && pairs.get(entry.parent) === fromEntry.parent) ? 'renamed' : 'moved', path, from });
-    }
+    };
+    for (const [path, entry] of right.nodes) if (!pairs.has(path) && entry.stableId) pair(path, entry, leftById.get(entry.stableId));
+    // A node made into a prefab becomes an instance root and keeps the PrefabInfo fileId it had as a plain node.
+    for (const [path, entry] of right.nodes) if (!pairs.has(path) && entry.fileId && entry.stableId.startsWith('instance:')) pair(path, entry, leftById.get('file:' + entry.fileId));
     for (const path of right.nodes.keys()) if (!pairs.has(path)) { nodes.push({ kind: 'added', path }); const entry = right.nodes.get(path)!; for (const component of [...entry.components.map(item => ({ ...item, node: path })), ...entry.mounted]) components.push({ kind: 'added', node: component.node, type: label(component.type) }); }
     for (const path of left.nodes.keys()) if (!usedLeft.has(path)) { nodes.push({ kind: 'removed', path }); const entry = left.nodes.get(path)!; for (const component of [...entry.components.map(item => ({ ...item, node: path })), ...entry.mounted]) components.push({ kind: 'removed', node: component.node, type: label(component.type) }); }
     for (const [rightPath, leftPath] of pairs) {
@@ -211,8 +263,6 @@ export function diffSerialized(leftObjects: SerializedObject[], rightObjects: Se
     }
     assets.sort((a, b) => a.uuid.localeCompare(b.uuid));
     const count = (kind: NodeChange['kind']) => nodes.filter(item => item.kind === kind).length;
-    const summary = t('common.prefabDiffSummary', { added: count('added'), removed: count('removed'), moved: count('moved'), renamed: count('renamed'),
-        componentsAdded: components.filter(item => item.kind === 'added').length, componentsRemoved: components.filter(item => item.kind === 'removed').length,
-        properties: properties.length, more: truncated ? '+' : '', assets: assets.length });
+    const summary = t('common.prefabDiffSummary', { added: count('added'), removed: count('removed'), moved: count('moved'), renamed: count('renamed'), componentsAdded: components.filter(item => item.kind === 'added').length, componentsRemoved: components.filter(item => item.kind === 'removed').length, properties: properties.length, more: truncated ? '+' : '', assets: assets.length });
     return { left: { nodes: left.nodes.size, components: left.componentOf.size }, right: { nodes: right.nodes.size, components: right.componentOf.size }, nodes, components, properties, assets, truncated, summary };
 }

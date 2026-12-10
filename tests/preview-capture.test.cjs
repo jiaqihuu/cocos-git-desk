@@ -1,8 +1,25 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {PreviewCapture}=require('../dist/preview-capture');
 const url='http://localhost:7456/';
+test('CORS-blocked responses expose only bounded public response diagnostics',()=>{
+ const c=new PreviewCapture(url);c.start();
+ c.handle('Network.requestWillBeSent',{requestId:'cors',request:{method:'GET',url:'https://cdn.test/config.zip?token=secret'}});
+ c.handle('Network.requestWillBeSentExtraInfo',{requestId:'cors',headers:{Origin:'http://localhost:7456',Cookie:'secret',Authorization:'secret'}});
+ assert.deepEqual(c.eventsBuffer.at(-1).headers,{origin:'http://localhost:7456'});
+ c.handle('Network.responseReceivedExtraInfo',{requestId:'cors',statusCode:200,headers:{'Access-Control-Allow-Origin':'*','X-Cache':'Hit from cloudfront','Set-Cookie':'private=secret',Authorization:'secret','X-Debug':'private','Server':'x'.repeat(400)}});
+ const event=c.eventsBuffer.at(-1);
+ assert.equal(event.category,'http-headers');assert.equal(event.status,200);
+ assert.equal(event.headers['access-control-allow-origin'],'*');assert.equal(event.headers.server.length,256);
+ assert.equal(event.headers['set-cookie'],undefined);assert.equal(event.headers.authorization,undefined);
+ assert.equal(event.headers['x-debug'],undefined);assert.ok(!JSON.stringify(event).includes('secret'));
+ const before=c.eventsBuffer.length;
+ c.handle('Network.responseReceivedExtraInfo',{requestId:'unknown',statusCode:200,headers:{Server:'unknown'}});
+ assert.equal(c.eventsBuffer.length,before);
+ c.stop();c.handle('Network.responseReceivedExtraInfo',{requestId:'cors',statusCode:200,headers:{Server:'late'}});
+ assert.equal(c.eventsBuffer.length,before);
+});
 test('captures redacted console, exception, network and navigation events with bounded buffer',()=>{
- const c=new PreviewCapture(url,3);assert.equal(c.status().active,false);
+ const c=new PreviewCapture(url,4);assert.equal(c.status().active,false);
  c.handle('Runtime.consoleAPICalled',{type:'error',args:[{type:'string',value:'before start'}]});assert.equal(c.eventsBuffer.length,0,'nothing is recorded before start');
  c.start();const now=Date.now()+5;
  c.handle('Runtime.consoleAPICalled',{type:'error',timestamp:now,args:[{type:'string',value:'token=abcdefghijklmnopqrstuvwxyz0123456789'}],stackTrace:{callFrames:[{url:'http://localhost:7456/app.js?x=1',lineNumber:3,columnNumber:4}]}});
@@ -12,13 +29,13 @@ test('captures redacted console, exception, network and navigation events with b
  c.handle('Network.requestWillBeSent',{requestId:'r1',request:{method:'POST',url:'http://api.test/x?secret=1'}});
  c.handle('Network.responseReceived',{requestId:'r1',response:{status:500,url:'http://api.test/x?secret=1'}});
  const status=c.status();assert.equal(status.suppressedDuplicateEvents,1);assert.equal(status.suppressedHistoricalEvents,1);
- assert.equal(c.eventsBuffer.length,3);assert.equal(status.droppedEvents,0);
+ assert.equal(c.eventsBuffer.length,4);assert.equal(status.droppedEvents,0);
  const events=c.events({latest:true}).events;assert.equal(events.at(-1).category,'http');assert.equal(events.at(-1).method,'POST');
- c.handle('Page.frameNavigated',{frame:{url}});assert.equal(c.eventsBuffer.length,3);assert.equal(c.status().droppedEvents,1);assert.equal(c.pageGeneration,1);
+ c.handle('Page.frameNavigated',{frame:{url}});assert.equal(c.eventsBuffer.length,4);assert.equal(c.status().droppedEvents,1);assert.equal(c.pageGeneration,1);
  assert.equal(c.events({sinceId:0,latest:false,categories:['navigation']}).events[0].target,true);
  const summary=c.summary({});assert.equal(summary.categories.navigation,1);
  assert.equal(c.events({query:'boom'}).matchingEvents,1);
- c.stop();assert.equal(c.status().active,false);assert.equal(c.eventsBuffer.length,3,'buffer survives stop');
+ c.stop();assert.equal(c.status().active,false);assert.equal(c.eventsBuffer.length,4,'buffer survives stop');
 });
 test('markers, reload waiting and interval comparison',async t=>{
  const c=new PreviewCapture(url);assert.throws(()=>c.mark('x'),/Start a capture/);

@@ -1,7 +1,7 @@
+import { t } from './i18n';
 import fs from 'fs';
 import path from 'path';
 import type { Action, Plan } from './types';
-import { t, MessageError } from './i18n';
 
 const preferenceFile = path.resolve(__dirname, '../.cache/operation-warnings.json');
 const legacyFile = path.resolve(__dirname, '../.cache/update-warnings.json');
@@ -11,10 +11,10 @@ type Preferences = Partial<Record<Action, string[]>>;
 function readPreferences(filename: string): Preferences {
     try {
         const value: unknown = JSON.parse(fs.readFileSync(filename, 'utf8'));
-        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new MessageError('misc.warnings.invalidFormat');
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(t('misc.warnings.invalidFormat'));
         const result: Preferences = {};
         for (const [action, warnings] of Object.entries(value)) {
-            if (!Array.isArray(warnings) || !warnings.every(text => typeof text === 'string')) throw new MessageError('misc.warnings.invalidContent');
+            if (!Array.isArray(warnings) || !warnings.every(text => typeof text === 'string')) throw new Error(t('misc.warnings.invalidContent'));
             Object.defineProperty(result, action, { value: warnings, enumerable: true, writable: true, configurable: true });
         }
         return result;
@@ -24,12 +24,20 @@ function readPreferences(filename: string): Preferences {
     }
 }
 
-export function groupPlanWarnings(plan: Pick<Plan, 'warnings' | 'generalWarnings'>, acknowledged: readonly string[]) {
+// A note with a stable id is remembered by '#' + id, so rewording it keeps it read; others by their text.
+const KEY = '#';
+export function warningMemory(plan: Pick<Plan, 'warningKeys'>, text: string): string {
+    const key = plan.warningKeys && Object.prototype.hasOwnProperty.call(plan.warningKeys, text) ? plan.warningKeys[text] : undefined;
+    return typeof key === 'string' && key ? KEY + key : text;
+}
+
+export function groupPlanWarnings(plan: Pick<Plan, 'warnings' | 'generalWarnings' | 'warningKeys'>, acknowledged: readonly string[]) {
     const general = new Set(plan.generalWarnings || []), seen = new Set(acknowledged);
+    const read = (text: string) => seen.has(text) || seen.has(warningMemory(plan, text));
     return {
         general: plan.warnings.filter(text => general.has(text)),
-        known: plan.warnings.filter(text => general.has(text) && seen.has(text)),
-        fresh: plan.warnings.filter(text => !general.has(text) || !seen.has(text)),
+        known: plan.warnings.filter(text => general.has(text) && read(text)),
+        fresh: plan.warnings.filter(text => !general.has(text) || !read(text)),
     };
 }
 
@@ -37,6 +45,12 @@ export function canRepeatUpdate(action: Action, plan: Plan, confirmed: boolean, 
     return action === 'updateAll' && !!plan.repeatConfirmationKey && confirmed && plan.expiresAt > now
         && !plan.paths.length && !plan.patch && !!plan.generalWarnings?.length
         && groupPlanWarnings(plan, acknowledged).fresh.length === 0;
+}
+
+/** Whether a project update plan covers exactly these repositories (ids before ' · ' in plan.repositories), in order. */
+export function sameUpdateScope(plan: Pick<Plan, 'repositories'>, ids: readonly string[]): boolean {
+    const current = (plan.repositories || []).map(line => line.split(' · ')[0]);
+    return current.length === ids.length && current.every((id, index) => id === ids[index]);
 }
 
 export class WarningPreferences {
@@ -81,9 +95,22 @@ export class WarningPreferences {
         if (!warnings.length) return;
         try {
             const preferences = readPreferences(this.filename);
-            preferences[action] = [...new Set(warnings)];
+            // Keep what was read before: a note about one repository stays read while another run leaves it out.
+            preferences[action] = [...new Set([...warnings, ...(preferences[action] || [])])].slice(0, 200);
             fs.mkdirSync(path.dirname(this.filename), { recursive: true });
             fs.writeFileSync(this.filename, JSON.stringify(preferences), 'utf8');
         } catch (error) { console.warn(t('misc.warnings.cannotSaveRead'), error); }
+    }
+
+    /** Forget every remembered update confirmation and read note, so the next update shows the full dialog again. */
+    resetUpdate(): boolean {
+        try {
+            const preferences = readPreferences(this.filename);
+            preferences.updateAll = [];
+            fs.mkdirSync(path.dirname(this.filename), { recursive: true });
+            fs.writeFileSync(this.filename, JSON.stringify(preferences), 'utf8');
+            fs.writeFileSync(this.confirmations, JSON.stringify([]), 'utf8');
+            return true;
+        } catch (error) { console.warn(t('panel.actions.resetWarning'), error); return false; }
     }
 }

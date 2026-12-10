@@ -80,6 +80,20 @@ export function selectVisible(selected: ReadonlySet<string>, visible: readonly W
     return result;
 }
 
+// Mirror the shape accepted by whole-file discard; server-side safety checks still apply at preview.
+export function selectedDiscardPaths(visible: readonly WorkingRow[], selected: ReadonlySet<string>): string[] {
+    return selectedPaths(visible.filter(({ file }) => !file.conflict && !file.submodule && !file.oldPath
+        && !/[RCTU]/.test(file.index + file.worktree) && ['M', 'D'].includes(file.worktree)
+        && !/(?:^|\/)\.(?:gitattributes|gitmodules)$/i.test(file.path)), selected, 'worktree');
+}
+
 export function selectedPaths(visible: readonly WorkingRow[], selected: ReadonlySet<string>, area: 'worktree' | 'index'): string[] {
     return [...new Set(visible.filter(row => row.area === area && row.selectable && selected.has(row.key)).map(row => row.file.path))];
+}
+
+// Changed files that are still on disk and can go to the system trash: not conflicts or submodule pointers, and not a
+// deletion (worktree D, or a staged D with nothing re-created on disk). Both rows of one file count once.
+export function selectedDeletePaths(visible: readonly WorkingRow[], selected: ReadonlySet<string>): string[] {
+    return [...new Set(visible.filter(({ file, selectable, key }) => selectable && selected.has(key) && !file.conflict && !file.submodule
+        && file.worktree !== 'D' && !(file.index === 'D' && file.worktree === ' ')).map(row => row.file.path))];
 }

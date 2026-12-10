@@ -280,6 +280,7 @@ summary:focus-visible { outline: 2px solid var(--gd-focus); outline-offset: 2px;
 .project-update-row[data-state="running"] { color: var(--gd-accent); }
 .project-update-row[data-state="failed"] { color: var(--gd-warning); }
 .project-update-row[data-state="success"] { color: var(--gd-text); }
+.project-update-row .update-report pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--gd-muted); max-height: 240px; overflow: auto; }
 
 
 .resizable-layout .project-update-progress { display: grid; grid-template-rows: auto minmax(0, 1fr); height: var(--gd-update-height, 180px); min-height: 0; overflow: hidden; box-sizing: border-box; }
@@ -431,6 +432,13 @@ button.icon-button, summary.icon-summary { display: inline-flex; align-items: ce
 /* Action labels remain available to assistive technology and in hover hints. */
 button.action-icon, summary.action-icon { display: inline-flex; align-items: center; justify-content: center; gap: 0; min-width: 30px; min-height: 30px; padding: 6px; flex: 0 0 auto; position: relative; }
 .action-icon > .gd-icon { width: 16px; height: 16px; }
+/* Counts stay attached to the same action when the toolbar moves into its overflow menu. */
+#update-all[data-count]:not([data-count=""])::after, #pull[data-count]:not([data-count=""])::after, #push[data-count]:not([data-count=""])::after {
+    content: attr(data-count); position: absolute; top: -6px; right: -5px;
+    min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+    background: var(--gd-primary); color: var(--gd-on-primary); border: 1px solid var(--gd-primary-border);
+    font: 600 10px/14px var(--gd-font-ui); text-align: center; pointer-events: none;
+}
 .action-icon:focus-visible { outline: 2px solid var(--gd-focus); outline-offset: 2px; }
 button.action-icon.action-danger { color: var(--gd-danger); }
 summary.action-icon { list-style: none; border-radius: 5px; cursor: pointer; }
@@ -438,6 +446,8 @@ summary.action-icon::-webkit-details-marker { display: none; }
 summary.action-icon::after { display: none; }
 summary.action-icon:hover { background: var(--gd-hover); }
 .action-icon > .action-label { margin: -1px; }
+#update-all.action-icon { gap: 6px; min-width: 124px; width: max-content; padding: 6px 12px; }
+#update-all > .action-label { margin: 0; white-space: nowrap; }
 .tabs button.action-icon { flex: 1 1 0; }
 .view-options button.action-icon { min-width: 32px; }
 #more-menu > .menu-content, #branch-menu > .menu-content { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
@@ -471,6 +481,13 @@ summary.action-icon:hover { background: var(--gd-hover); }
 #more-menu #toolbar-remote-target { display: flex; align-items: center; gap: 7px; }
 #more-menu #toolbar-remote-target > select { flex: 1; min-width: 0; max-width: none; }
 #more-menu #toolbar-read-target:empty { display: none; }
+#more-menu .menu-text-actions { display: grid; gap: 4px; }
+#more-menu .menu-text-actions > button.action-icon { width: 100%; height: auto; min-height: 32px; justify-content: flex-start; gap: 8px; padding: 6px 8px; }
+#more-menu .menu-text-actions .action-label { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; clip-path: none; white-space: normal; text-align: left; }
+#more-menu .menu-section-label { padding: 2px 8px; color: var(--gd-muted); font-size: 11px; }
+#more-menu .menu-text-actions > button[data-count]:not([data-count=""])::after { position: static; margin-left: auto; flex: none; }
+button.footer-repo-info { font-size: inherit; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+button.footer-repo-info:focus-visible { outline: 1px solid var(--gd-accent); }
 
 .repository-heading { padding: 6px 10px; gap: 6px; flex-shrink: 0; min-height: 40px; }
 .repository-heading .repo-details { border: 0; position: relative; margin-left: auto; }
@@ -487,6 +504,7 @@ summary.action-icon:hover { background: var(--gd-hover); }
 .confirmation-policy{color:var(--gd-muted)}
 #project-update-close.quiet{display:inline-flex;align-items:center;justify-content:center;flex:0 0 44px;width:44px;height:28px;min-height:28px;padding:4px 10px;border:1px solid var(--gd-border-strong);background:var(--gd-control);border-radius:5px}
 #project-update-close>.gd-icon{width:16px;height:16px}
+#project-update-reset.quiet{flex:none;height:28px;min-height:28px;padding:4px 8px;font-size:12px;white-space:nowrap;color:var(--gd-muted)}
 #project-update-close.quiet:hover:enabled{background:var(--gd-control-hover);border-color:var(--gd-accent);color:var(--gd-text)}
 #project-update-time{display:block;font-size:11px;font-weight:normal;color:var(--gd-muted);margin-top:2px}
 #project-update-open[data-state="running"]{color:var(--gd-accent);background:var(--gd-selected)}
@@ -570,6 +588,13 @@ summary.action-icon:hover { background: var(--gd-hover); }
 .project-update-dialog { display:flex; flex-direction:column; width:min(780px,94%); max-height:85%; padding:16px; }
 .project-update-dialog .project-update-heading { flex:none; padding:0 0 12px; gap:12px; border-bottom:1px solid var(--gd-border); }
 .project-update-dialog .project-update-rows { min-height:0; max-height:none; flex:1 1 auto; overflow:auto; }
+.project-update-meter { display:flex; align-items:center; gap:12px; flex:none; padding:10px 0 8px; }
+.project-update-meter[hidden] { display:none; }
+#project-update-meter-bar { flex:1 1 0; width:0; min-width:0; height:8px; appearance:none; border:0; border-radius:4px; background:var(--gd-field); }
+#project-update-meter-bar::-webkit-progress-bar { background:var(--gd-field); border-radius:4px; }
+#project-update-meter-bar::-webkit-progress-value { background:var(--gd-accent); border-radius:4px; }
+.has-failures #project-update-meter-bar::-webkit-progress-value { background:var(--gd-warning); }
+#project-update-meter-count { flex:none; color:var(--gd-muted); font-size:11px; font-variant-numeric:tabular-nums; white-space:nowrap; }
 #log-dialog { z-index:9; }
 .log-dialog { width:min(1100px,94%); height:min(720px,85%); max-height:90%; min-height:min(280px,90%); display:flex; flex-direction:column; gap:12px; padding:16px; overflow:hidden; }
 .log-heading { display:flex; flex:none; align-items:center; justify-content:space-between; gap:16px; }
@@ -667,7 +692,8 @@ footer #file-title { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ell
 .toolbar .toolbar-context > #repo-select { flex:0 1 240px; width:240px; max-width:240px; min-width:70px; }
 .toolbar > .toolbar-group:not(:first-child) { border-left:1px solid var(--gd-border); padding-left:10px; margin-left:2px; }
 .toolbar > .toolbar-group:not(:has(> :not([hidden]))) { display:none; }
-.toolbar #refresh, .toolbar #toggle-log, .toolbar #compact-commit-toggle { width:30px; min-width:30px; padding:5px; }
+.toolbar #refresh, .toolbar #toggle-log, .toolbar #compact-commit-toggle, .toolbar #project-update-open { width:30px; min-width:30px; padding:5px; }
+.toolbar #project-update-open { display:inline-flex; align-items:center; justify-content:center; min-height:30px; }
 .toolbar #refresh .refresh-label { display:none; }
 .toolbar #viewer-topbar:not([hidden]) { border-left:1px solid var(--gd-border); padding-left:10px; }
 .responsive-compact .toolbar > .toolbar-group { gap:4px; }
@@ -676,6 +702,22 @@ footer #history-footer:not([hidden]) { padding-right:10px; border-right:1px soli
 footer #file-title:not([hidden]) { padding-left:10px; border-left:1px solid var(--gd-border); }
 
 .gd-tooltip { width:max-content; max-height:calc(100% - 16px); overflow:hidden; }
+.gd-tooltip.gd-tooltip-rich { white-space:normal; padding:8px 10px 6px; }
+.gd-update-tip { display:flex; flex-direction:column; gap:8px; min-width:200px; }
+.gd-update-tip-summary, .gd-update-tip-foot { color:var(--gd-muted); font-size:11px; }
+.gd-update-tip-foot { padding-top:6px; border-top:1px solid var(--gd-border-subtle); }
+.gd-update-tip-empty { color:var(--gd-muted); }
+.gd-update-tip-repo + .gd-update-tip-repo { padding-top:8px; border-top:1px solid var(--gd-border-subtle); }
+.gd-update-tip-head, .gd-update-tip-failed { display:flex; align-items:baseline; gap:6px; min-width:0; }
+.gd-update-tip-name { font-size:13px; font-weight:600; color:var(--gd-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.gd-update-tip-branch { font:11px/1.4 var(--gd-font-code); color:var(--gd-muted); padding:0 5px; border:1px solid var(--gd-border); border-radius:3px; white-space:nowrap; }
+.gd-update-tip-count { margin-left:auto; padding-left:10px; font-size:12px; font-weight:600; color:var(--gd-accent); white-space:nowrap; }
+.gd-update-tip-warn { margin-top:2px; font-size:11px; color:var(--gd-warning); }
+.gd-update-tip-error { margin-left:auto; padding-left:10px; font-size:12px; color:var(--gd-danger); white-space:nowrap; }
+.gd-update-tip-commits { list-style:none; margin:6px 0 0; padding:0 0 0 9px; border-left:2px solid var(--gd-border); display:flex; flex-direction:column; gap:5px; }
+.gd-update-tip-subject { font-size:12px; line-height:1.4; color:var(--gd-text); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.gd-update-tip-meta { font-size:11px; line-height:1.3; color:var(--gd-faint, var(--gd-muted)); }
+.gd-update-tip-more { margin-top:4px; padding-left:11px; font-size:11px; color:var(--gd-muted); }
 
 footer #repo-info { flex:0 1 auto; min-width:80px; max-width:38%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 0 0 10px; border-left:1px solid var(--gd-border); font-size:11px; }
 
@@ -762,3 +804,23 @@ select { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .resizable-layout.history-files-collapsed #commit-list { flex:1 1 0; min-height:0; }
 
 .toolbar-group[hidden] { display:none !important; }
+.notice-action{align-self:flex-start;margin:6px 14px}
+.update-recovery{margin:8px 12px;padding:12px;border:1px solid #997645;border-radius:6px;background:rgba(191,145,57,.08);flex:0 0 auto;max-height:32vh;overflow:auto}
+.update-recovery p{margin:7px 0;line-height:1.5;white-space:normal}
+.update-recovery small{display:block;opacity:.72;margin-top:8px;overflow-wrap:anywhere}
+.update-recovery-files{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.update-recovery-files button{max-width:100%;overflow-wrap:anywhere;white-space:normal;text-align:left}
+.update-recovery-files label{display:flex;align-items:center;gap:6px;white-space:normal}
+.conflict-editor{margin:12px;border:1px solid #66717f;border-radius:5px;padding:12px}
+.conflict-editor summary{cursor:pointer;font-weight:600}
+.conflict-editor p{white-space:normal;line-height:1.5}
+.conflict-editor textarea{box-sizing:border-box;width:100%;min-height:220px;resize:vertical;white-space:pre;font-family:monospace;font-size:12px;line-height:1.5;tab-size:4}
+.conflict-editor button{margin:8px 8px 0 0}
+/* Recovery decisions need readable labels without hovering over each icon. */
+.update-help-actions button.action-icon,#conflict-tools button.action-icon{gap:6px;padding:6px 10px;max-width:100%;white-space:normal}
+.update-help-actions .action-label,#conflict-tools .action-label{position:static;width:auto;height:auto;margin:0;overflow:visible;clip:auto;clip-path:none;white-space:normal;text-align:left}
+/* 弹窗内容再长，确认/取消按钮也吸在底部可见，不用滚到最后才能点。 */
+#modal>.dialog>.dialog-actions,#amend-modal>.dialog>.dialog-actions{position:sticky;bottom:-20px;z-index:2;margin:14px -20px -20px;padding:12px 20px 16px;background:var(--gd-surface);border-top:1px solid var(--gd-border);border-radius:0 0 9px 9px}
+#modal>.dialog>.dialog-actions button,#amend-modal>.dialog>.dialog-actions button{min-height:32px;padding:6px 16px}
+.conflict-submodule{display:grid;gap:6px;justify-items:start;margin:10px 0;padding:10px;border:1px solid var(--gd-border);border-radius:5px}
+.conflict-submodule p{margin:0;color:var(--gd-muted)}

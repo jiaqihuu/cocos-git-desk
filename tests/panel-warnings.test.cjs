@@ -113,3 +113,21 @@ test('invalid preference data leaves all guidance visible', t => {
         assert.deepEqual(groupPlanWarnings({ warnings: ['说明'], generalWarnings: ['说明'] }, preferences.read('pull')).fresh, ['说明']);
     } finally { console.warn = original; }
 });
+
+test('a read note stays read when a later update leaves it out, until the update confirmations are reset', t => {
+    const folder = fs.mkdtempSync(path.resolve(__dirname, '../.cache/warning-test-'));
+    t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+    const files = ['warnings.json', 'legacy.json', 'confirmations.json'].map(name => path.join(folder, name));
+    const preferences = new WarningPreferences(...files);
+    preferences.acknowledge('updateAll', ['通用说明', '仓库 lib 处于游离 HEAD']);
+    preferences.acknowledge('updateAll', ['通用说明']);
+    preferences.acknowledge('pull', ['拉取说明']);
+    preferences.confirmUpdate('scope');
+    const plan = { token: 't', warnings: ['通用说明', '仓库 lib 处于游离 HEAD'], generalWarnings: ['通用说明', '仓库 lib 处于游离 HEAD'], paths: [], expiresAt: Date.now() + 60000, repeatConfirmationKey: 'scope' };
+    assert.equal(canRepeatUpdate('updateAll', plan, preferences.confirmedUpdate('scope'), preferences.read('updateAll')), true);
+    assert.equal(preferences.resetUpdate(), true);
+    const reopened = new WarningPreferences(...files);
+    assert.deepEqual(reopened.read('updateAll'), []); assert.equal(reopened.confirmedUpdate('scope'), false);
+    assert.deepEqual(reopened.read('pull'), ['拉取说明']);
+    assert.equal(canRepeatUpdate('updateAll', plan, reopened.confirmedUpdate('scope'), reopened.read('updateAll')), false);
+});

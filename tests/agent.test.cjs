@@ -15,7 +15,7 @@ function fixture(options = { queueMs: 100, waitMs: 100, pollMs: 100 }) {
     const calls = { snapshot: [], prepare: [], execute: [], navigate: [], tags: [], tree: [], merge: [], remotes: [], fileCompare: [], worktreeCompare: [], indexCompare: [], reflog: [], backups: [] };
     const state = { repos: [repository()], task: null, sequence: 0, hooks: {} };
     const service = {
-        supportedActions: () => ['stage', 'stageLines', 'resolveConflict', 'commit', 'push', 'createTag', 'deleteTag', 'stashSelected', 'finishMerge', 'createBranchAt', 'addRemote', 'setRemoteUrl', 'setRemotePushUrl', 'resetRemotePushUrl', 'discardLines', 'discardFiles', 'restoreFiles', 'restoreStashFiles', 'beginMerge', 'abortMerge'],
+        supportedActions: () => ['deleteBranch', 'forkResetPreferred', 'forkResetDev', 'fetch', 'cherryPick', 'stage', 'stageLines', 'resolveConflict', 'commit', 'push', 'syncPush', 'createTag', 'deleteTag', 'stashSelected', 'finishMerge', 'createBranchAt', 'addRemote', 'setRemoteUrl', 'setRemotePushUrl', 'resetRemotePushUrl', 'discardLines', 'discardFiles', 'restoreFiles', 'restoreStashFiles', 'beginMerge', 'abortMerge'],
         tags: async (repo, query) => {
             calls.tags.push({ repo, query });
             if (state.hooks.tags) return state.hooks.tags(repo, query);
@@ -119,13 +119,17 @@ test('agent rejects unknown fields, nonboolean force and invalid page or log lim
 
 test('agent bounds encoded input and output payloads without executing oversized plans', async () => {
     const f = fixture();
-    failure(await f.handle('files', { text: '中'.repeat(50000) }), 'INVALID_REQUEST');
+    assert.equal(success(await f.handle('capabilities')).limits.requestBytes, 1024 * 1024);
+    failure(await f.handle('files', { text: '中'.repeat(400000) }), 'INVALID_REQUEST');
     assert.deepEqual(f.calls.snapshot, []);
+    // 读结果超过回复上限：截短最大的字段并说明，不再整份拒绝。
     f.state.repos[0].files = [changed('a'.repeat(270000))];
-    failure(await f.handle('files'), 'RESPONSE_TOO_LARGE');
+    const cut = success(await f.handle('files'));
+    assert.ok(cut.responseTruncated, 'truncation is stated'); assert.deepEqual(cut.responseTruncated.fields, ['files[].path']);
+    assert.ok(Buffer.byteLength(JSON.stringify(cut)) < 256 * 1024);
     f.state.hooks.prepare = async () => ({ token: 'large-plan', title: 'large', description: 'x'.repeat(270000), paths: [], warnings: [], expiresAt: Date.now() + 60000 });
     failure(await f.handle('prepare', { operation: operation() }), 'RESPONSE_TOO_LARGE');
-    failure(await f.handle('execute', { token: 'large-plan', digest: 'a'.repeat(64) }), 'PLAN_INVALID');
+    failure(await f.handle('execute', { token: 'large-plan', digest: 'a'.repeat(64) }), 'PLAN_UNKNOWN');
     assert.deepEqual(f.calls.execute, []);
 });
 
@@ -241,11 +245,11 @@ test('a panel direct-index hint does not authorize automatic Agent execution', a
 
 test('agent execute requires matching digest and repository and consumes its token once', async () => {
     const f = fixture(), result = await preview(f), { token } = result.plan;
-    failure(await f.handle('execute', { token, digest: '0'.repeat(64) }), 'PLAN_INVALID');
-    failure(await f.handle('execute', { token, digest: result.digest }, 'other'), 'PLAN_INVALID');
+    failure(await f.handle('execute', { token, digest: '0'.repeat(64) }), 'PLAN_DIGEST_MISMATCH');
+    failure(await f.handle('execute', { token, digest: result.digest }, 'other'), 'PLAN_REPO_MISMATCH');
     assert.deepEqual(f.calls.execute, []);
     assert.equal(success(await f.handle('execute', { token, digest: result.digest })).status, 'running');
-    failure(await f.handle('execute', { token, digest: result.digest }), 'PLAN_INVALID');
+    failure(await f.handle('execute', { token, digest: result.digest }), 'PLAN_UNKNOWN');
     assert.deepEqual(f.calls.execute, [token]);
 });
 
@@ -253,11 +257,11 @@ test('agent rejects expired tokens without timers and evicts the oldest beyond 3
     const expired = fixture();
     expired.state.hooks.prepare = async () => ({ token: 'expired', title: 'old', description: '', paths: [], warnings: [], expiresAt: Date.now() - 1 });
     const old = await preview(expired);
-    failure(await expired.handle('execute', { token: old.plan.token, digest: old.digest }), 'PLAN_INVALID');
+    failure(await expired.handle('execute', { token: old.plan.token, digest: old.digest }), 'PLAN_EXPIRED');
     assert.deepEqual(expired.calls.execute, []);
     const f = fixture(), plans = [];
     for (let i = 0; i < 33; i++) plans.push(await preview(f));
-    failure(await f.handle('execute', { token: plans[0].plan.token, digest: plans[0].digest }), 'PLAN_INVALID');
+    failure(await f.handle('execute', { token: plans[0].plan.token, digest: plans[0].digest }), 'PLAN_UNKNOWN');
     success(await f.handle('execute', { token: plans[1].plan.token, digest: plans[1].digest }));
     assert.deepEqual(f.calls.execute, [plans[1].plan.token]);
 });
@@ -291,7 +295,7 @@ test('agent uncertain execute errors are marked potentially side-effectful and n
     const request = { token: saved.plan.token, digest: saved.digest };
     const failed = failure(await f.handle('execute', request), 'OPERATION_FAILED', true);
     assert.equal(failed.refreshRequired, true); assert.match(failed.error, /dispatch failed/);
-    failure(await f.handle('execute', request), 'PLAN_INVALID'); assert.equal(f.calls.execute.length, 1);
+    failure(await f.handle('execute', request), 'PLAN_UNKNOWN'); assert.equal(f.calls.execute.length, 1);
 });
 
 test('agent task observations bind task IDs and return a bounded tail or explicitly no log', async () => {
@@ -359,7 +363,7 @@ test('agent tag writes preserve exact object and annotation in shared reviewed p
     f.state.task = null;
     const deleted = await preview(f, { action: 'deleteTag', tag: 'v1', tagObject: object });
     assert.equal(f.calls.prepare[1].tagObject, object);
-    failure(await f.handle('execute', { token: deleted.plan.token, digest: 'wrong' }), 'PLAN_INVALID');
+    failure(await f.handle('execute', { token: deleted.plan.token, digest: 'wrong' }), 'PLAN_DIGEST_MISMATCH');
     failure(await f.handle('prepare', { operation: operation({ action: 'createTag', tagKind: 'signed' }) }), 'INVALID_REQUEST');
 });
 
@@ -418,7 +422,7 @@ test('agent finishMerge passes exact context and message through reviewed one-ti
     const reviewed = await preview(f, { action: 'finishMerge', mergeVersion: 'merge-v1', message: '合并\n# 原文', paths: undefined });
     assert.equal(f.calls.prepare[0].mergeVersion, 'merge-v1'); assert.equal(f.calls.prepare[0].message, '合并\n# 原文');
     success(await f.handle('execute', { token: reviewed.plan.token, digest: reviewed.digest }));
-    failure(await f.handle('execute', { token: reviewed.plan.token, digest: reviewed.digest }), 'PLAN_INVALID');
+    failure(await f.handle('execute', { token: reviewed.plan.token, digest: reviewed.digest }), 'PLAN_UNKNOWN');
 });
 
 test('agent merge rejects extra fields/busy reads and reports stale preparation as STATE_CHANGED', async () => {
@@ -458,7 +462,7 @@ test('agent remote write parameters are included in the complete plan digest and
     assert.equal(f.calls.prepare[0].url, fields.url); assert.equal(f.calls.prepare[0].remoteVersion, fields.remoteVersion);
     assert.equal(p.digest, createHash('sha256').update(JSON.stringify(p.plan)).digest('hex'));
     success(await f.handle('execute', { token: p.plan.token, digest: p.digest }));
-    failure(await f.handle('execute', { token: p.plan.token, digest: p.digest }), 'PLAN_INVALID');
+    failure(await f.handle('execute', { token: p.plan.token, digest: p.digest }), 'PLAN_UNKNOWN');
     assert.equal(f.calls.execute.length, 1);
 });
 
@@ -503,6 +507,7 @@ test('agent reflog discovery describes local event pages and pinned branch recov
     const f = fixture(), caps = success(await f.handle('capabilities'));
     assert.ok(caps.operations.includes('reflog')); assert.equal(caps.limits.reflogRecentEntries, 1000);
     assert.equal(caps.actionParameters.createBranchAt.switchesBranch, false); assert.equal(caps.actionParameters.createBranchAt.minimumGit, '2.54');
+    assert.equal(caps.actionParameters.cherryPick.commits, false); assert.deepEqual(caps.actionParameters.cherryPick.optional, ['mainline', 'includePointers']);
     success(await f.handle('reflog'));
     assert.deepEqual(f.calls.reflog[0], { repo: '.', query: { kind: 'reflog', ref: 'HEAD', text: '', offset: 0, limit: 20, version: undefined } });
     assert.deepEqual(f.calls.prepare, []); assert.deepEqual(f.calls.execute, []);
@@ -538,7 +543,7 @@ test('agent pinned branch recovery uses the shared full preview digest and one-t
     assert.equal(f.calls.prepare[0].branch, 'recovery/topic'); assert.equal(f.calls.prepare[0].revision, 'b'.repeat(40));
     assert.equal(p.digest, createHash('sha256').update(JSON.stringify(p.plan)).digest('hex'));
     success(await f.handle('execute', { token: p.plan.token, digest: p.digest }));
-    failure(await f.handle('execute', { token: p.plan.token, digest: p.digest }), 'PLAN_INVALID'); assert.equal(f.calls.execute.length, 1);
+    failure(await f.handle('execute', { token: p.plan.token, digest: p.digest }), 'PLAN_UNKNOWN'); assert.equal(f.calls.execute.length, 1);
 });
 
 
@@ -596,7 +601,7 @@ test('merge initiation passes pinned SHA through the existing full-plan review c
 
 test('merge abort uses mergeVersion and rejects stale digest execution without service writes',async()=>{
     const f=fixture(),plan=success(await f.handle('prepare',{operation:{action:'abortMerge',version:'v1',mergeVersion:'abort-v'}}));assert.equal(f.calls.prepare[0].mergeVersion,'abort-v');
-    failure(await f.handle('execute',{token:plan.plan.token,digest:'0'.repeat(64)}),'PLAN_INVALID');assert.deepEqual(f.calls.execute,[]);
+    failure(await f.handle('execute',{token:plan.plan.token,digest:'0'.repeat(64)}),'PLAN_DIGEST_MISMATCH');assert.deepEqual(f.calls.execute,[]);
 });
 
 
@@ -680,7 +685,7 @@ test('agent stash recovery forwards complete pinned source and part only to revi
     const f=fixture(),operation={version:'v1',action:'restoreStashFiles',paths:['assets/a.ts'],stashRef:'stash@{0}',revision:'a'.repeat(40),stashPart:'index'};
     const prepared=success(await f.handle('prepare',{operation}));
     assert.deepEqual(f.calls.prepare[0],{...operation,repo:'.'});assert.equal(prepared.requiresReview,true);assert.deepEqual(f.calls.execute,[]);
-    failure(await f.handle('execute',{token:prepared.plan.token,digest:'0'.repeat(64)}),'PLAN_INVALID');assert.deepEqual(f.calls.execute,[]);
+    failure(await f.handle('execute',{token:prepared.plan.token,digest:'0'.repeat(64)}),'PLAN_DIGEST_MISMATCH');assert.deepEqual(f.calls.execute,[]);
 });
 
 test('agent stash recovery rejects invalid part values before service calls', async () => {
@@ -705,7 +710,7 @@ test('agent line discard capability declares full-file backup and unstaged-only 
 test('agent selected line discard forwards precise selection only to reviewed prepare',async()=>{
     const f=fixture(),operation={version:'v1',action:'discardLines',lines:{path:'assets/a.ts',version:'a'.repeat(64),ids:['0:2','0:3']}};
     const prepared=success(await f.handle('prepare',{operation}));assert.equal(prepared.requiresReview,true);assert.deepEqual(f.calls.prepare[0],{...operation,repo:'.'});assert.deepEqual(f.calls.execute,[]);
-    failure(await f.handle('execute',{token:prepared.plan.token,digest:'0'.repeat(64)}),'PLAN_INVALID');assert.deepEqual(f.calls.execute,[]);
+    failure(await f.handle('execute',{token:prepared.plan.token,digest:'0'.repeat(64)}),'PLAN_DIGEST_MISMATCH');assert.deepEqual(f.calls.execute,[]);
 });
 
 test('agent line discard rejects malformed selections and reports source changes without executing',async()=>{
@@ -761,9 +766,9 @@ test('execute waits for its task, task_status long-polls, and busy callers queue
     assert.equal(polled.status, 'failed'); assert.equal(polled.requiresPolling, false); assert.ok(polled.waitedMs >= 50);
     f.state.task = task();
     const quick = success(await f.handle('task', { waitMs: 0 })); assert.equal(quick.requiresPolling, true); assert.ok(quick.waitedMs < 50);
-    failure(await f.handle('task', { waitMs: 100001 }), 'INVALID_REQUEST');
+    failure(await f.handle('task', { waitMs: 300001 }), 'INVALID_REQUEST');
     failure(await f.handle('execute', { token: 'x', digest: 'y'.repeat(64), wait: 'yes' }), 'INVALID_REQUEST');
-    failure(await f.handle('execute', { token: 'x', digest: 'y'.repeat(64), waitMs: 60001 }), 'INVALID_REQUEST');
+    failure(await f.handle('execute', { token: 'x', digest: 'y'.repeat(64), waitMs: 300001 }), 'INVALID_REQUEST');
     setTimeout(() => { f.state.task = null; }, 60);
     const queued = Date.now(); success(await f.handle('prepare', { operation: operation() })); assert.ok(Date.now() - queued >= 50, 'prepare waited for the task to end');
     assert.equal(f.calls.prepare.length, 3);
@@ -782,9 +787,273 @@ test('commit checks and commit prepares fold the asset/.meta check into the task
     assert.deepEqual(metaCalls, [{ scope: 'index' }]);
     const blocked = failure(await f.handle('prepare', { operation: operation({ action: 'commit', message: 'm' }), taskId: 't1' }), 'META_BLOCKED');
     assert.match(blocked.error, /META_MISSING/);
+    // blockers 是数组字段，error 是可读摘要，不再是 JSON 字符串。
+    assert.deepEqual(blocked.blockers, [{ code: 'META_MISSING', path: 'assets/a.png.meta', message: '资源缺少 .meta（assets/a.png）' }]); assert.equal(blocked.blockersTotal, 1); assert.equal(blocked.blockersTruncated, undefined);
+    assert.match(blocked.error, /^资源与 \.meta 检查未通过（共 1 项，完整列表见 blockers 字段）：META_MISSING assets\/a\.png\.meta：资源缺少 \.meta（assets\/a\.png）。没有生成预览。$/);
+    assert.throws(() => JSON.parse(blocked.error));
     blockers = [];
     const ok = success(await f.handle('prepare', { operation: operation({ action: 'commitSelected', message: 'm' }), taskId: 't1' }));
     assert.deepEqual(metaCalls.at(-1), { scope: 'worktree', paths: ['assets/a.ts'] }); assert.equal(ok.scopeReview.canProceed, true);
     success(await f.handle('scopeChanges', { id: 't1' })); success(await f.handle('prepare', { operation: operation({ action: 'stage' }), taskId: 't1' }));
     assert.equal(metaCalls.length, 3, 'task_changes and stage do not run the meta check');
+});
+
+test('whole-file staging rejects an unreviewed mixed file even when the policy allows a scoped commit', async () => {
+    const f = fixture();
+    const mixed = {path:'assets/a.ts',classification:'mixed',inScope:true,humanReviewed:false};
+    f.bridge.service.scopeReview = async () => ({canProceed:true,headChanged:false,snapshotVersion:'v1',files:[mixed],blockers:[]});
+    const response = failure(await f.handle('prepare', {operation:operation({action:'stage'}), taskId:'t1'}), 'SCOPE_BLOCKED');
+    assert.match(response.error,/stageLines/);
+    assert.deepEqual(response.blockers, [{ code: 'MIXED_WHOLE_FILE', path: 'assets/a.ts', message: '含任务开始前的修改，请用 stageLines 拆分或审核整文件。' }]);
+    assert.match(response.error, /^任务范围检查未通过（共 1 项/);
+});
+
+test('scope blockers stay a bounded array and the error text a short summary', async () => {
+    const f = fixture();
+    const many = Array.from({ length: 450 }, (_, i) => ({ code: 'OUTSIDE_SCOPE', path: 'assets/file-' + i + '.ts', message: '实际操作包含任务范围外路径。' }));
+    f.bridge.service.scopeReview = async () => ({ canProceed: false, headChanged: false, snapshotVersion: 'v1', files: [], blockers: many });
+    const response = failure(await f.handle('prepare', { operation: operation({ action: 'stage' }), taskId: 't1' }), 'SCOPE_BLOCKED');
+    assert.equal(response.blockers.length, 200); assert.equal(response.blockersTotal, 450); assert.equal(response.blockersTruncated, true);
+    assert.deepEqual(response.blockers[0], many[0]);
+    assert.match(response.error, /共 450 项/); assert.match(response.error, /另有 440 项/); assert.doesNotMatch(response.error, /file-10\.ts/);
+    assert.ok(Buffer.byteLength(JSON.stringify(response)) < 256 * 1024);
+});
+
+test('commit check flags a file that was already staged at task start until reviewed', async () => {
+    const f = fixture();
+    const file = {path:'assets/a.ts',index:'M',worktree:' ',classification:'mixed',stagedAtStart:true,inScope:true,humanReviewed:false};
+    f.bridge.service.scopeReview = async () => ({canProceed:true,snapshotVersion:'v1',files:[file],blockers:[]});
+    f.bridge.service.scopeStart = async () => ({});
+    f.bridge.service.scopeList = async () => [];
+    f.bridge.service.metaCheck = async () => ({blockers:[],warnings:[]});
+    assert.equal(success(await f.handle('commitCheck',{id:'t1'})).canProceed,false);
+    file.humanReviewed = true;
+    assert.equal(success(await f.handle('commitCheck',{id:'t1'})).canProceed,true);
+});
+
+test('a push refused because the remote moved carries an executable syncPush preview under the push authorization', async () => {
+    // 同步后推送也要人确认：这里由 Creator 的确认框（替身）放行。
+    const asked = [];
+    const f = fixture({ queueMs: 100, waitMs: 100, pollMs: 100, confirmHuman: async request => { asked.push(request.action); return true; } });
+    const moved = Object.assign(new Error('远端分支已有本地没有的新提交'), { code: 'PUSH_REMOTE_MOVED', remoteTip: 'c'.repeat(40) });
+    const review = { pendingCommits: 1, autoProceed: true, stopReasons: [] };
+    f.state.hooks.prepare = async input => {
+        if (input.action === 'push') throw moved;
+        return { token: 'sync-plan', title: '同步后推送当前分支', description: 'replay', paths: ['assets/peer.ts'], warnings: [], expiresAt: Date.now() + 60000, syncPushReview: review };
+    };
+    const reply = failure(await f.handle('prepare', { operation: operation({ action: 'push', revision: 'a'.repeat(40), paths: undefined, remote: 'origin' }) }), 'PUSH_REMOTE_MOVED');
+    assert.equal(reply.refreshRequired, false); assert.equal(reply.remoteTip, 'c'.repeat(40));
+    assert.match(reply.error, /已附带同步后推送预览/); assert.match(reply.error, /原推送授权/);
+    // 顶层结构化字段与内嵌 syncPush.nextStep 一致，不让适配器补成通用的“修正后再调用”。
+    assert.equal(reply.retry, false); assert.equal(reply.nextStep, reply.syncPush.nextStep);
+    // The second prepare is a syncPush for the same version and remote, never carrying the strict push revision or pointers.
+    assert.deepEqual(f.calls.prepare.map(item => item.action), ['push', 'syncPush']);
+    assert.deepEqual(f.calls.prepare[1], { repo: '.', version: 'v1', action: 'syncPush', remote: 'origin' });
+    const sync = reply.syncPush;
+    assert.equal(sync.autoProceed, true); assert.equal(sync.pendingCommits, 1); assert.deepEqual(sync.stopReasons, []);
+    assert.equal(sync.executed, false); assert.equal(sync.requiresReview, true);
+    assert.deepEqual(sync.plan.syncPushReview, review);
+    assert.equal(sync.digest, createHash('sha256').update(JSON.stringify(sync.plan)).digest('hex'));
+    assert.deepEqual(f.calls.execute, []);
+    assert.equal(success(await f.handle('execute', { token: sync.plan.token, digest: sync.digest })).status, 'running');
+    assert.deepEqual(f.calls.execute, ['sync-plan']); assert.deepEqual(asked, ['syncPush']);
+});
+
+test('a moved remote with overlap or several commits still returns the preview and requires scoped authorization review; a refused sync preview holds no token', async () => {
+    const f = fixture();
+    const moved = Object.assign(new Error('远端已前进'), { code: 'PUSH_REMOTE_MOVED', remoteTip: 'c'.repeat(40) });
+    const stopReasons = ['本地提交与远端新改动涉及相同文件（shared.txt）；需要用户核对重叠内容。', '待推送 2 个提交，不只本次一个；需要用户确认推送范围。'];
+    f.state.hooks.prepare = async input => {
+        if (input.action === 'push') throw moved;
+        return { token: 'sync-ask', title: '同步后推送当前分支', description: '', paths: [], warnings: [], expiresAt: Date.now() + 60000, syncPushReview: { pendingCommits: 2, autoProceed: false, stopReasons } };
+    };
+    const reply = failure(await f.handle('prepare', { operation: operation({ action: 'push', revision: 'a'.repeat(40), paths: undefined }) }), 'PUSH_REMOTE_MOVED');
+    assert.equal(reply.syncPush.autoProceed, false); assert.deepEqual(reply.syncPush.stopReasons, stopReasons);
+    assert.match(reply.error, /已有具体或持续授权/); assert.match(reply.error, /未覆盖的先确认/); assert.match(reply.error, /硬拒绝.*不得绕过/); assert.deepEqual(f.calls.execute, []); assert.match(reply.syncPush.nextStep, /相同文件.*2 个提交/);
+    assert.equal(reply.retry, false); assert.equal(reply.nextStep, reply.syncPush.nextStep);
+    assert.equal(f.calls.prepare[1].remote, undefined);
+
+    const refused = fixture();
+    refused.state.hooks.prepare = async input => { if (input.action === 'push') throw moved; throw new Error('本地未推送提交与远端改动重叠'); };
+    const stop = failure(await refused.handle('prepare', { operation: operation({ action: 'push', revision: 'a'.repeat(40), paths: undefined }) }), 'PUSH_REMOTE_MOVED');
+    assert.equal(stop.syncPush, undefined); assert.match(stop.syncPushRefused, /重叠/); assert.equal(stop.refreshRequired, true);
+    assert.match(stop.error, /没有推送任何提交/);
+    assert.equal(stop.retry, false); assert.match(stop.nextStep, /syncPushRefused/);
+
+    // Other push refusals (extra local commits, no remote change) stay plain and never start syncPush.
+    const plain = fixture();
+    plain.state.hooks.prepare = async () => { throw new Error('远端 tip 不是本次提交的直接父提交。'); };
+    const other = failure(await plain.handle('prepare', { operation: operation({ action: 'push', revision: 'a'.repeat(40), paths: undefined }) }), 'OPERATION_FAILED');
+    assert.equal(other.syncPush, undefined);
+    assert.deepEqual(plain.calls.prepare.map(item => item.action), ['push']);
+});
+
+test('capabilities describe syncPush as an explicit synchronization action and to explain a replay first', async () => {
+    const f = fixture();
+    const caps = success(await f.handle('capabilities')), sync = caps.actionParameters.syncPush;
+    assert.equal(sync.force, false); assert.equal(sync.executeRechecksRemote, true); assert.equal(sync.automaticRetry, false);
+    assert.equal(sync.requiresLocalSync, true); assert.equal(sync.keepWorktree.supported, false);
+    assert.match(sync.completion, /ahead=0.*behind=0/);
+    assert.deepEqual(sync.optional, ['remote', 'includePointers']);
+    assert.match(sync.explainBeforeUse, /commits to replay.*SHAs change.*incoming file count.*backup ref/);
+    assert.match(sync.explainBeforeUse, /autoProceed=true.*existing push authorization.*autoProceed=false.*stopReasons.*existing explicit or standing authorization.*uncovered reasons/);
+    assert.match(caps.actionParameters.push.remoteMoved, /PUSH_REMOTE_MOVED.*executable syncPush preview.*autoProceed=true/);
+    assert.ok(caps.rules.some(rule => /PUSH_REMOTE_MOVED/.test(rule) && /stopReasons against existing explicit or standing authorization/.test(rule)));
+    assert.match(sync.incomingPointers, /syncSubmodules/);
+    assert.ok(caps.rules.some(rule => /ordinary push requests use push/.test(rule) && /backup ref/.test(rule)));
+});
+
+test('without taskId a protected action gets an implicit task; HEAD_CHANGED rebases first; warn turns mixed files into warnings with a diff', async () => {
+    const f = fixture();
+    const starts = [], reviews = [], rebases = [], startOptions = [];
+    let policy = { mode: 'warn', required: false, source: 'default', setting: 'default' }, canContinue = true, rebased = true;
+    const file = { path: 'assets/a.ts', index: ' ', worktree: 'M', classification: 'mixed', inScope: true, humanReviewed: false };
+    const actions = f.bridge.service.supportedActions();
+    Object.assign(f.bridge.service, {
+        supportedActions: () => [...actions, 'commitSelected'],
+        scopePolicy: async () => policy, scopeList: async () => [],
+        scopeStart: async (repo, title, paths, options) => { starts.push({ repo, title, paths }); startOptions.push(options); return { id: 'implicit-1', title, paths }; },
+        scopeReview: async (repo, id, paths) => { reviews.push(id); return { id, repo, snapshotVersion: 'v-' + id, headChanged: !canContinue, canContinue, canProceed: canContinue, reviewPolicy: policy.mode, humanReviewRequired: false, reviewPolicySource: 'default', files: [file], resolvedPaths: [], candidatePaths: paths || [], blockers: canContinue ? [] : [{ code: 'HEAD_CHANGED', message: 'HEAD 变了' }], ...(policy.mode === 'warn' ? { warnings: [{ code: 'MIXED_WHOLE_FILE', path: 'assets/a.ts', message: '含任务开始前的修改' }] } : {}) }; },
+        scopeRebase: async (repo, id) => { rebases.push(id); if (rebased) canContinue = true; return { id, rebased, canContinue: rebased }; },
+        reviewDiff: async (repo, name, limit) => ({ text: '+changed ' + name, truncated: false, limit }),
+    });
+    // 不带 taskId：建隐式任务，范围就是计划路径；warn 下混合文件只给警告并附差异。
+    const implicit = success(await f.handle('prepare', { operation: operation({ action: 'stage' }) }));
+    assert.deepEqual(starts, [{ repo: '.', title: '隐式任务：Stage selected', paths: ['assets/a.ts'] }]);
+    assert.equal(implicit.implicitTask.id, 'implicit-1'); assert.equal(implicit.scopeReview.id, 'implicit-1');
+    // 隐式任务要带 implicit 标记建：它建立时已有的改动按归属不明处理（见 task-scope 的 unattributed）。
+    assert.deepEqual(startOptions, [{ implicit: true }]); assert.equal(implicit.implicitTask.created, true); assert.match(implicit.implicitTask.attribution, /unattributed/);
+    assert.deepEqual(implicit.reviewWarnings, [{ code: 'MIXED_WHOLE_FILE', path: 'assets/a.ts', message: '含任务开始前的修改', diff: '+changed assets/a.ts' }]);
+    // execute:true：同一次调用里执行，检查和分两步时一样。
+    f.state.hooks.execute = () => (f.state.task = task({ status: 'success' }));
+    const oneStep = success(await f.handle('prepare', { operation: operation({ action: 'stage' }), taskId: 't1', execute: true, waitMs: 0 }));
+    assert.equal(oneStep.executed, true); assert.equal(oneStep.requiresReview, false); assert.equal(oneStep.execution.status, 'success'); assert.equal(f.calls.execute.length, 1);
+    failure(await f.handle('prepare', { operation: operation({ action: 'resolveConflict' }), execute: true }), 'INVALID_REQUEST');
+    failure(await f.handle('prepare', { operation: operation({ action: 'stage' }), waitMs: 10 }), 'INVALID_REQUEST');
+    assert.equal(f.calls.execute.length, 1);
+    // HEAD_CHANGED：先自动迁移锚点，迁移成功就按新锚点继续。
+    canContinue = false;
+    const moved = success(await f.handle('prepare', { operation: operation({ action: 'stage' }), taskId: 't1' }));
+    assert.deepEqual(rebases, ['t1']); assert.equal(moved.taskRebase.rebased, true);
+    // 迁移不了：照常报 HEAD_CHANGED，回复带迁移结果。
+    canContinue = false; rebased = false;
+    const stuck = failure(await f.handle('prepare', { operation: operation({ action: 'stage' }), taskId: 't1' }), 'SCOPE_BLOCKED');
+    assert.equal(stuck.blockers[0].code, 'HEAD_CHANGED'); assert.equal(stuck.taskRebase.rebased, false);
+    // 超过 500 个路径：隐式任务建不出来，不能跳过范围和 .meta 检查直接给可执行计划。
+    const many = Array.from({ length: 501 }, (_, n) => `assets/f${n}.ts`);
+    f.state.hooks.prepare = async () => ({ token: 'many', title: 'Stage selected', description: '', paths: many, warnings: [], expiresAt: Date.now() + 60000 });
+    const tooMany = failure(await f.handle('prepare', { operation: operation({ action: 'stage' }) }), 'TASK_REQUIRED');
+    assert.equal(tooMany.retry, false); assert.equal(starts.length, 1); assert.equal(tooMany.plan, undefined);
+    f.state.hooks.prepare = undefined;
+    // strict（共享工作区）：不带 taskId 不建隐式任务，要求事先建任务。
+    canContinue = true; policy = { mode: 'strict', required: true, source: 'project', setting: 'reviewPolicy' };
+    const strict = failure(await f.handle('prepare', { operation: operation({ action: 'stage' }) }), 'TASK_REQUIRED');
+    assert.equal(strict.retry, false); assert.equal(starts.length, 1);
+    // 不在保护范围的动作（推送等）不建任务。
+    policy = { mode: 'warn', required: false, source: 'default', setting: 'default' };
+    success(await f.handle('prepare', { operation: { version: 'v1', action: 'push', revision: 'a'.repeat(40) } }));
+    assert.equal(starts.length, 1);
+});
+
+
+test('submodule conflict requests need a full commit SHA and reject commit on other modes before service access', async () => {
+    const f = fixture();
+    const base = { path: 'core', version: 'a'.repeat(64), mode: 'submodule' };
+    for (const commit of ['b'.repeat(40), 'c'.repeat(64)]) assert.ok((await preview(f, { action: 'resolveConflict', paths: ['core'], resolution: { ...base, commit } })).plan.token);
+    assert.deepEqual(f.calls.prepare[0].resolution, { ...base, commit: 'b'.repeat(40) });
+    for (const invalid of [base, { ...base, commit: 'B'.repeat(40) }, { ...base, commit: 'b'.repeat(39) }, { ...base, commit: 'b'.repeat(50) }, { ...base, mode: 'content', commit: 'b'.repeat(40) }]) {
+        failure(await f.handle('prepare', { operation: operation({ action: 'resolveConflict', resolution: invalid }) }), 'INVALID_REQUEST');
+    }
+    assert.equal(f.calls.prepare.length, 2);
+});
+
+test('edited conflict requests preserve empty text and reject extra or oversized text before service access', async () => {
+    const f = fixture();
+    const resolution = { path: 'a.txt', version: 'a'.repeat(64), mode: 'edited', text: '' };
+    const result = await preview(f, { action: 'resolveConflict', paths: ['a.txt'], resolution });
+    assert.ok(result.plan.token);
+    assert.deepEqual(f.calls.prepare[0].resolution, resolution);
+    for (const invalid of [{...resolution,text:undefined},{...resolution,text:'a'.repeat(200001)},{...resolution,mode:'content'}]) {
+        failure(await f.handle('prepare', { operation: operation({action:'resolveConflict',resolution:invalid}) }), 'INVALID_REQUEST');
+    }
+    assert.equal(f.calls.prepare.length, 1);
+});
+
+// ---- 破坏性动作要人确认（推送、同步后推送、删分支、fork 强制同步） ----
+const gatedFields = action => ({ action, paths: undefined, ...(action === 'push' ? { revision: 'a'.repeat(40) } : action === 'deleteBranch' ? { branch: 'feature' } : {}) });
+const gatedPlan = input => ({ token: 'gate-' + input.action, title: '推送 dev', description: '把 1 个提交推到 origin/dev', paths: ['assets/a.ts'], warnings: ['会改远端'], expiresAt: Date.now() + 60000 });
+
+test('without a confirmation UI the gated actions are refused before anything runs and the token is spent', async () => {
+    for (const action of ['push', 'syncPush', 'deleteBranch', 'forkResetPreferred', 'forkResetDev']) {
+        const f = fixture();
+        f.state.hooks.prepare = gatedPlan;
+        const plan = success(await f.handle('prepare', { operation: operation(gatedFields(action)) }));
+        assert.match(plan.humanConfirmation, /only a person/);
+        const refused = failure(await f.handle('execute', { token: plan.plan.token, digest: plan.digest }), 'HUMAN_CONFIRMATION_REQUIRED');
+        assert.equal(refused.retry, false); assert.equal(refused.humanOnly, true); assert.match(refused.nextStep, /不要改用裸 Git/);
+        assert.deepEqual(f.calls.execute, [], action);
+        failure(await f.handle('execute', { token: plan.plan.token, digest: plan.digest }), 'PLAN_UNKNOWN');
+    }
+});
+
+test('one-call prepare with execute:true goes through the same confirmation', async () => {
+    const f = fixture();
+    f.state.hooks.prepare = gatedPlan;
+    failure(await f.handle('prepare', { execute: true, operation: operation(gatedFields('push')) }), 'HUMAN_CONFIRMATION_REQUIRED');
+    assert.deepEqual(f.calls.execute, []);
+});
+
+test('the person sees the plan, and only their yes executes; a no spends the token', async () => {
+    const asked = [];
+    let answer = false;
+    const f = fixture({ queueMs: 100, waitMs: 100, pollMs: 100, confirmHuman: async request => { asked.push(request); return answer; } });
+    f.state.hooks.prepare = gatedPlan;
+    const plan = success(await f.handle('prepare', { operation: operation(gatedFields('deleteBranch')) }));
+    const declined = failure(await f.handle('execute', { token: plan.plan.token, digest: plan.digest }), 'HUMAN_DECLINED');
+    assert.equal(declined.retry, false); assert.match(declined.nextStep, /除非用户再次明确要求/);
+    assert.deepEqual(f.calls.execute, []);
+    assert.deepEqual(asked[0], { repo: '.', action: 'deleteBranch', title: '推送 dev', description: '把 1 个提交推到 origin/dev', paths: ['assets/a.ts'], warnings: ['会改远端'] });
+    failure(await f.handle('execute', { token: plan.plan.token, digest: plan.digest }), 'PLAN_UNKNOWN');
+    answer = true;
+    const again = success(await f.handle('prepare', { operation: operation(gatedFields('deleteBranch')) }));
+    assert.equal(success(await f.handle('execute', { token: again.plan.token, digest: again.digest })).status, 'running');
+    assert.deepEqual(f.calls.execute, [again.plan.token]); assert.equal(asked.length, 2);
+    // 一个出错的确认框按拒绝处理。
+    const broken = fixture({ queueMs: 100, waitMs: 100, pollMs: 100, confirmHuman: async () => { throw new Error('dialog failed'); } });
+    broken.state.hooks.prepare = gatedPlan;
+    const third = success(await broken.handle('prepare', { operation: operation(gatedFields('push')) }));
+    failure(await broken.handle('execute', { token: third.plan.token, digest: third.digest }), 'HUMAN_DECLINED');
+    assert.deepEqual(broken.calls.execute, []);
+});
+
+test('a confirmation nobody answers times out, and a late yes executes nothing', async () => {
+    const late = deferred();
+    const f = fixture({ queueMs: 100, waitMs: 100, pollMs: 100, confirmWaitMs: 50, confirmHuman: () => late.promise });
+    f.state.hooks.prepare = gatedPlan;
+    const plan = success(await f.handle('prepare', { operation: operation(gatedFields('push')) }));
+    failure(await f.handle('execute', { token: plan.plan.token, digest: plan.digest }), 'HUMAN_CONFIRMATION_TIMEOUT');
+    late.resolve(true); await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.calls.execute, []);
+    failure(await f.handle('execute', { token: plan.plan.token, digest: plan.digest }), 'PLAN_UNKNOWN');
+});
+
+test('a second execute of a plan that waits for the person is refused, and ordinary actions never ask', async () => {
+    const pending = deferred(), asked = [];
+    const f = fixture({ queueMs: 100, waitMs: 100, pollMs: 100, confirmHuman: request => { asked.push(request.action); return pending.promise; } });
+    f.state.hooks.prepare = input => input.action === 'push' ? gatedPlan(input) : { token: 'plain-' + input.action, title: 't', description: '', paths: ['assets/a.ts'], warnings: [], expiresAt: Date.now() + 60000 };
+    const plan = success(await f.handle('prepare', { operation: operation(gatedFields('push')) }));
+    const first = f.handle('execute', { token: plan.plan.token, digest: plan.digest });
+    await new Promise(resolve => setImmediate(resolve));
+    failure(await f.handle('execute', { token: plan.plan.token, digest: plan.digest }), 'BUSY');
+    pending.resolve(true);
+    assert.equal(success(await first).status, 'running');
+    assert.deepEqual(f.calls.execute, [plan.plan.token]);
+    f.state.task = null;
+    for (const action of ['stage', 'commit', 'createTag', 'fetch']) {
+        const plain = success(await f.handle('prepare', { operation: operation({ action }) }));
+        assert.equal(plain.humanConfirmation, undefined, action);
+        success(await f.handle('execute', { token: plain.plan.token, digest: plain.digest }));
+        f.state.task = null;
+    }
+    assert.deepEqual(asked, ['push']);
 });

@@ -8,6 +8,14 @@ function allowedUrl(value, expected) {
 }
 // Owns the dedicated preview webview: validates it, attaches the CDP debugger, fans events out to
 // in-process listeners and runs page evaluations for the inspector and the MCP tools.
+// Embedded preview only (the panel adds gitDeskEmbedded=1); the external browser keeps Creator's toolbar. A new-document
+// script runs before <html> exists, so the style waits for the document element instead of throwing.
+const HIDE_PAGE_TOOLBAR = "(()=>{if(new URLSearchParams(location.search).get('gitDeskEmbedded')!=='1')return;const add=()=>{if(document.getElementById('git-desk-hide-toolbar'))return;const s=document.createElement('style');s.id='git-desk-hide-toolbar';s.textContent='body>.toolbar{display:none!important}';(document.head||document.documentElement).appendChild(s);};if(document.documentElement)add();else new MutationObserver((_,o)=>{if(document.documentElement){o.disconnect();add();}}).observe(document,{childList:true});})()";
+// Reads Creator's preview toolbar (device list, rotate, debug mode, FPS, pause) from the page; null without one. Each read
+// also re-applies the hiding, so a page the bind-time scripts missed (Creator's own reload, a rebind) still loses the row.
+const PAGE_TOOLBAR_STATE = "(()=>{const t=document.querySelector('body>.toolbar');if(!t)return null;" + HIDE_PAGE_TOOLBAR + ";const q=s=>t.querySelector(s),pick=q('#view-select'),debug=q('#opts-debug-mode'),fps=q('#input-set-fps'),checked=s=>!!(q(s)&&q(s).classList.contains('checked'));return {ready:!t.classList.contains('disabled'),device:pick?pick.getAttribute('value')||'':'',devices:pick?[...pick.querySelectorAll('li[data-device]')].map(li=>({value:li.dataset.device,label:li.textContent.replace(/\\s+/g,' ').trim()})):[],rotated:checked('#btn-rotate'),debugMode:debug?debug.value:'',debugModes:debug?[...debug.options].map(o=>({value:o.value,label:o.textContent.trim()})):[],showFps:checked('#btn-show-fps'),fps:fps?Number(fps.value):null,paused:checked('#btn-pause'),pageHidden:getComputedStyle(t).display==='none'};})()";
+const PAGE_TOOLBAR_ACTIONS = ['device', 'rotate', 'debugMode', 'showFps', 'fps', 'pause', 'step'];
+
 class EmbeddedPreview {
     // options: url (git-desk.config.json preview.url), projectId, controlName (the page control object the
     // project bridge installs, if any) and engineVersions (which engines the inspector may be injected into).
@@ -58,6 +66,10 @@ class EmbeddedPreview {
                 if (this.guest !== guest) throw Error('The preview panel was closed');
                 await guest.debugger.sendCommand(method);
             }
+            // The panel header carries Creator's preview controls, so the page's own toolbar row is hidden before it paints.
+            await guest.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: HIDE_PAGE_TOOLBAR });
+            // A rebind (extension reload, healed connection) keeps the live page, which the new-document script misses.
+            await guest.debugger.sendCommand('Runtime.evaluate', { expression: HIDE_PAGE_TOOLBAR, silent: true });
             if (this.guest !== guest) throw Error('The preview panel was closed');
         } catch (error) { if (this.guest === guest) this.release(); throw error; }
     }
@@ -86,6 +98,52 @@ class EmbeddedPreview {
         const response = await this.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
         if (!response || !response.data) throw Error('Screenshot failed');
         return Buffer.from(response.data, 'base64');
+    }
+    // to the viewport; the whole page when no canvas is found. Returns PNG bytes. The page is captured whole and then
+    // cropped by the image/viewport ratio: a CDP clip is off (and tiles the frame) once the panel zooms the page.
+    async screenshotGame() {
+        const rect = await this.evaluate("(()=>{const c=document.querySelector('#GameCanvas')||document.querySelector('#GameDiv canvas')||document.querySelector('canvas');if(!c)return null;const r=c.getBoundingClientRect(),x=Math.max(0,r.left),y=Math.max(0,r.top),w=Math.min(innerWidth,r.right)-x,h=Math.min(innerHeight,r.bottom)-y;return w>0&&h>0?{x,y,width:w,height:h,viewport:innerWidth}:null;})()", { awaitPromise: false });
+        const full = await this.screenshot();
+        if (!rect || ![rect.x, rect.y, rect.width, rect.height, rect.viewport].every(Number.isFinite) || !(rect.viewport > 0)) return { png: full, game: false };
+        const image = this.electron.nativeImage.createFromBuffer(full), size = image.getSize(), ratio = size.width / rect.viewport;
+        const x = Math.max(0, Math.round(rect.x * ratio)), y = Math.max(0, Math.round(rect.y * ratio));
+        const width = Math.min(size.width - x, Math.round(rect.width * ratio)), height = Math.min(size.height - y, Math.round(rect.height * ratio));
+        if (!(width > 0 && height > 0)) return { png: full, game: false };
+        return { png: image.crop({ x, y, width, height }).toPNG(), game: true };
+    }
+    async pageToolbar() {
+        if (!this.status().connected) return null;
+        return await this.evaluate(PAGE_TOOLBAR_STATE, { awaitPromise: false }) || null;
+    }
+    // Drives the hidden toolbar through its own DOM controls, so Creator's handlers (and its saved options) stay in charge.
+    async pageToolbarAction(action, value) {
+        if (!PAGE_TOOLBAR_ACTIONS.includes(action)) throw Error('未知的预览设置：' + action);
+        if ((action === 'device' || action === 'debugMode') && (typeof value !== 'string' || !value || value.length > 64)) throw Error('无效的预览设置值');
+        if (action === 'fps' && !(Number.isInteger(value) && value >= 1 && value <= 240)) throw Error('FPS 需为 1～240 的整数');
+        const script = "((action,value)=>{const t=document.querySelector('body>.toolbar');if(!t)throw Error('预览页没有 Cocos 工具栏');if(t.classList.contains('disabled'))throw Error('引擎尚未就绪，请稍后再试');const q=s=>{const e=t.querySelector(s);if(!e)throw Error('预览页缺少控件 '+s);return e;};const change=(e,v)=>{e.value=String(v);e.dispatchEvent(new Event('change',{bubbles:true}));};"
+            + "if(action==='device'){const li=[...t.querySelectorAll('#view-select li[data-device]')].find(e=>e.dataset.device===value);if(!li)throw Error('没有这个分辨率选项');li.click();}"
+            + "else if(action==='debugMode')change(q('#opts-debug-mode'),value);else if(action==='fps')change(q('#input-set-fps'),value);"
+            + "else q({rotate:'#btn-rotate',showFps:'#btn-show-fps',pause:'#btn-pause',step:'#btn-step'}[action]).click();return true;})(" + JSON.stringify(action) + "," + JSON.stringify(value ?? null) + ")";
+        await this.evaluate(script, { awaitPromise: false });
+        return this.pageToolbar();
+    }
+    async screenshotRegion(space, padding) {
+        const {left, top, right, bottom, width, height, visible} = space;
+        if (!visible || ![left, top, right, bottom, width, height, visible.left, visible.top, visible.right, visible.bottom, padding].every(Number.isFinite)
+            || width <= 0 || height <= 0 || Math.min(right, visible.right) <= Math.max(left, visible.left)
+            || Math.min(bottom, visible.bottom) <= Math.max(top, visible.top)) throw Error('节点在整屏截图中没有可见区域');
+        const x = Math.max(visible.left, left - padding), y = Math.max(visible.top, top - padding);
+        const endX = Math.min(visible.right, right + padding), endY = Math.min(visible.bottom, bottom + padding);
+        const clip = {x, y, width: endX - x, height: endY - y, scale: 1};
+        // NativeImage sees exactly the same PNG as the full-screen tool, regardless of fit, manual zoom or display scale.
+        const full = await this.screenshot();
+        if (full.length > 20 * 1024 * 1024) throw Error('整屏截图超过 20 MiB');
+        const image = this.electron.nativeImage.createFromBuffer(full, {scaleFactor: 1});
+        const size = image.getSize();
+        if (image.isEmpty() || size.width <= 0 || size.height <= 0) throw Error('无法读取整屏截图尺寸');
+        const px = Math.floor(x * size.width / width), py = Math.floor(y * size.height / height);
+        const pixelClip = {x: px, y: py, width: Math.ceil(endX * size.width / width) - px, height: Math.ceil(endY * size.height / height) - py};
+        return {pixels: image.crop(pixelClip).toPNG(), full, clip, pixelClip, screenshotSize: size};
     }
     async pageStatus() {
         const state = this.status();

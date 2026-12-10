@@ -1,5 +1,4 @@
 const { test } = require('node:test');
-const { windows, portableName, exoticNames, posixModes, linkTarget } = require('./platform.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -173,7 +172,7 @@ test('resolving one conflict retains other conflicts, unrelated staging, dirty m
     assert.equal(await fs.readFile(path.join(repo, 'new.asset'), 'utf8'), 'untracked\n'); noWorktreeHooks(editor);
 });
 
-test('literal Unicode whitespace wildcard and option-like paths resolve only their selected path', { skip: exoticNames }, async t => {
+test('literal Unicode whitespace wildcard and option-like paths resolve only their selected path', async t => {
     for (const name of ['assets/中文 [x]*?.txt', 'line\nbreak\tname.txt', '--ours.txt', ':(glob)literal.txt']) {
         const { repo, desk } = await fixture(t, name, combinations.UU, { working: 'literal resolution\n' });
         const current = await view(desk, name); assert.equal(current.path, name);
@@ -374,4 +373,64 @@ test('mutating the input resolution or public preview cannot redirect a confirme
     assert.deepEqual(gitBytes(repo, ['ls-files', '--stage', '-z', '--', 'other.txt']), other);
     assert.equal(await fs.readFile(path.join(repo, 'file.txt'), 'utf8'), 'confirmed\n');
     assert.equal(await fs.readFile(path.join(repo, 'other.txt'), 'utf8'), 'other resolved\n');
+});
+
+test('taking one text stage preserves the conflict until a separate resolution is approved',async t=>{
+    const f=await fixture(t), initial=await view(f.desk);
+    assert.deepEqual(initial.sideChoices,[2,3]);assert.equal(initial.resolution,undefined);
+    // 备份落在 GIT_DESK_DATA_DIR 指定的数据目录，不写到真实 ~/Codex。
+    const dataDir=await fs.mkdtemp(path.join(require('node:os').tmpdir(),'git-desk-data-')),previous=process.env.GIT_DESK_DATA_DIR;
+    process.env.GIT_DESK_DATA_DIR=dataDir;
+    t.after(async()=>{if(previous===undefined)delete process.env.GIT_DESK_DATA_DIR;else process.env.GIT_DESK_DATA_DIR=previous;await fs.rm(dataDir,{recursive:true,force:true});});
+    const plan=await f.desk.prepare(await request(f.desk,f.name,'stage3',initial));
+    const original=await fs.readFile(path.join(f.repo,f.name));
+    const unmerged=git(f.repo,'ls-files','-u'),task=await finish(f.desk,plan);
+    assert.equal(task.status,'success',task.log);
+    const backup=task.log.match(/原工作文件备份：(.+)/)[1];
+    assert.ok(backup.startsWith(path.join(dataDir,'debug','git-desk','conflict-backups')+path.sep),backup);
+    assert.deepEqual(await fs.readFile(backup),original);
+    assert.equal(git(f.repo,'ls-files','-u'),unmerged);
+    assert.equal(await fs.readFile(path.join(f.repo,f.name),'utf8'),'theirs\n');
+    await resolve(f.desk);assert.equal(git(f.repo,'ls-files','-u'),'');
+    assert.equal(git(f.repo,'show',':'+f.name),'theirs');
+    await fs.rm(path.dirname(backup),{recursive:true});
+});
+
+test('side selection refuses resource files and a stale text preview',async t=>{
+    for (const file of ['item.prefab', 'level.scene', 'level.fire']) {
+        const resource = await fixture(t, file);
+        assert.deepEqual((await view(resource.desk, resource.name)).sideChoices, [], file);
+    }
+    const f=await fixture(t),p=await f.desk.prepare(await request(f.desk,f.name,'stage2'));
+    await write(f.repo,f.name,'later edit\n');const task=await finish(f.desk,p);
+    assert.equal(task.status,'failed');assert.equal(await fs.readFile(path.join(f.repo,f.name),'utf8'),'later edit\n');
+    assert.ok(git(f.repo,'ls-files','-u'));
+});
+
+test('panel-edited merge is previewed, backed up, saved without staging, then separately resolved',async t=>{
+ const f=await fixture(t),before=await preserved(f.repo),snapshot=await view(f.desk);
+ const operation=await request(f.desk,f.name,'edited',snapshot); operation.resolution.text='merged result\n';
+ const plan=await f.desk.prepare(operation); assert.match(plan.patch,/merged result/);
+ assert.equal(await fs.readFile(path.join(f.repo,f.name),'utf8'),conflictText);
+ const result=await finish(f.desk,plan); assert.equal(result.status,'success',result.log);
+ assert.match(result.log,/原工作文件备份/); const backup=result.log.match(/原工作文件备份：([^\n]+)/)[1];
+ assert.equal(await fs.readFile(backup,'utf8'),conflictText);
+ assert.equal(await fs.readFile(path.join(f.repo,f.name),'utf8'),'merged result\n');
+ assert.ok(git(f.repo,'ls-files','-u'));
+ assert.deepEqual(await fs.readFile(path.join(f.gitDir,'index')),before.index);
+ await resolve(f.desk); assert.equal(git(f.repo,'ls-files','-u'),'');
+ assert.equal(git(f.repo,'show',':file.txt'),'merged result'); assert.equal(git(f.repo,'rev-parse','HEAD'),before.head);
+});
+
+test('edited merge rejects stale bytes, resource files, oversized input and leftover conflict markers',async t=>{
+ const f=await fixture(t),operation=await request(f.desk,f.name,'edited');
+ for(const text of [conflictText,'x'.repeat(200001),'a\0b','\ud800']) {
+  operation.resolution.text=text; await assert.rejects(f.desk.prepare(operation));
+ }
+ operation.resolution.text=''; const plan=await f.desk.prepare(operation);
+ await write(f.repo,f.name,'external saved edit\n');
+ const result=await finish(f.desk,plan); assert.equal(result.status,'failed');
+ assert.equal(await fs.readFile(path.join(f.repo,f.name),'utf8'),'external saved edit\n');
+ const resource=await fixture(t,'asset.meta'); const forbidden=await request(resource.desk,'asset.meta','edited'); forbidden.resolution.text='safe-looking';
+ await assert.rejects(resource.desk.prepare(forbidden),/不可编辑/);
 });

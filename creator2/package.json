@@ -1,0 +1,24 @@
+{
+  "name": "cocos-git-desk",
+  "version": "0.3.0",
+  "description": "Git and submodule management with a project-scoped MCP server for Cocos Creator 2.4.",
+  "author": "jiaqihuu",
+  "license": "MIT",
+  "editor": ">=2.4.15 <3.0.0",
+  "main": "creator2/main.js",
+  "main-menu": {
+    "i18n:MAIN_MENU.package.title/Git Desk": {
+      "message": "cocos-git-desk:open"
+    }
+  },
+  "panel": {
+    "main": "creator2/panel.js",
+    "type": "dockable",
+    "title": "Git Desk",
+    "width": 1200,
+    "height": 760,
+    "min-width": 360,
+    "min-height": 420
+  },
+  "scene-script": "creator2/scene.js"
+}

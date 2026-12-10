@@ -34,7 +34,7 @@ Location: `<project>/git-desk.config.json`, next to the Creator project's `packa
 | `preview.url` | string \| null | `null` → the URL Creator serves its preview on (`preview` / `query-preview-url`), or `http://localhost:7456/` when Creator gives none | `http:` or `https:` URL of the page loaded by the embedded Debug Preview panel and the external browser. Leave it `null` so a second Creator instance or a changed preview port is followed automatically; set it when the game is served by a separate dev server. Navigation away from this origin and path is blocked inside the panel. |
 | `preview.engineVersions` | string[] | `["3.8.x"]` | Engine versions the runtime inspector may inject into. Each dot-separated segment is a number or `x`, so `3.8.8`, `3.8.x` and `3.x` are all valid. The inspector reads `cc.VERSION` in the page and refuses with a reason when no entry matches. Only 3.8.8 has been tested. |
 | `bridge.controlName` | string | `__COCOS_GIT_DESK_PREVIEW_CONTROL__` | JavaScript identifier of the `window` object the project's preview bridge exposes for control (`identity()`, `attach()`, `setEnabled()`, `status()`). When the object is absent the page has no project bridge: inspector and capture tools still work, and bridge tools fail with an error saying the project has not loaded a preview bridge. `status()` may also return `gameVersion`, shown in the preview toolbar, and `mocks`, the number of active mock responses, shown there as a warning. |
-| `bridge.debugName` | string | `__COCOS_GIT_DESK_DEBUG__` | JavaScript identifier of the `window` object that serves the 17 `browser_debug_*` bridge tools (hierarchy, state, timeline, UI, language, mocks). `mockClear()` must clear every mock, `mockClear(transport)` every mock of that transport and `mockClear(transport, name)` one mock. |
+| `bridge.debugName` | string | `__COCOS_GIT_DESK_DEBUG__` | JavaScript identifier of the `window` object that serves the 21 `browser_debug_*` bridge tools (hierarchy, state, timeline, UI, language, mocks). `mockClear()` must clear every mock, `mockClear(transport)` every mock of that transport and `mockClear(transport, name)` one mock. |
 | `bridge.apiVersion` | string | `cocos-git-desk-preview-bridge/1` | Expected `identity().apiVersion`. The main process also requires `identity().projectId` to equal the current project id (see [Project id](#project-id)); on either mismatch the bridge tools refuse with a mismatch error. |
 | `bridge.environmentField` | string | `environment` | JavaScript identifier of the field in the control object's `identity()` that holds the environment the game is running against, for example `dev` or `prod`. The value must be a non-empty string; `null`, an empty string or any other type counts as not reported yet. |
 | `bridge.testEnvironments` | string[] | `["dev", "test", "staging"]` | Environments on which the page commands `browser_debug_ui_open`, `ui_close`, `language` with `code` and `mock_set` run. Any other value is refused, and so is a page whose bridge does not report the field or has not reported it yet. `"*"` accepts every environment the page reports, but still refuses an unreported one. Listing and clearing mocks are allowed everywhere. |
@@ -73,7 +73,7 @@ The MCP adapter decides whether to list `creator_language_keys` by reading only 
 
 ## `agent-settings.json` (local, not committed)
 
-Location: `<project>/extensions/cocos-git-desk/.cache/agent-settings.json`. The whole `.cache/` directory is ignored by Git. Isolated worktree contexts have their own `.cache/`; a boolean set there overrides the project value, an empty object inherits it.
+Use `<project>/extensions/cocos-git-desk/.cache/agent-settings.json` on Creator 3 or `<project>/packages/cocos-git-desk/.cache/agent-settings.json` on Creator 2. The whole `.cache/` directory is ignored by Git. Isolated worktree contexts have their own `.cache/`; a policy set there overrides the project value, an empty object inherits it.
 
 ```json
 {
@@ -87,11 +87,12 @@ Location: `<project>/extensions/cocos-git-desk/.cache/agent-settings.json`. The 
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `requireHumanReview` | boolean | `true` | Whether files classified `preExisting` or `mixed` inside a task scope must be approved in the Creator panel before an MCP `stage`/`commit` may include them. `false` lets scoped pre-existing content through without a review dialog; classification, baselines and existing approvals are unchanged, and out-of-scope paths, conflicts, missing related `.meta`, incompatible HEAD/branch changes and submodule pointers still block. The effective policy and its source are returned in `capabilities.taskScopes.reviewPolicy`. A non-boolean value is an error. |
+| `reviewPolicy` | string | `strict` | `strict` checks pre-existing and mixed changes. `tiered` permits in-scope pre-existing files and checks whole-file inclusion of mixed changes. `warn` reports these mixed files as warnings with diff excerpts. |
+| `requireHumanReview` | boolean | `true` | Legacy fallback when `reviewPolicy` is omitted. `true` selects `strict`, `false` selects `tiered`. Query `capabilities.taskScopes.reviewPolicy` for the effective policy and its source. |
 | `debug.stateDir` | string | `~/.cocos-git-desk/<projectId>/state` | Where the page observer on/off choice is stored, as `observer-<hash>.json` per preview URL. Must be absolute after a leading `~` or `~/` is expanded to the home directory. |
 | `debug.outputDir` | string | `~/.cocos-git-desk/<projectId>/exports` | Where `browser_debug_export` writes `evidence-<time>-<id>` folders (identity, UI state, timeline, screenshot, README), created with mode `0700`. Same path rules as `stateDir`. |
 
-This switch never replaces the user's authorization for commits, pushes or destructive actions; it only removes one dialog for content the user has already decided to accept.
+Commit, push and destructive operations still require user authorization. The review covers the exact content recorded for the task.
 
 ## Per-machine data directory
 

@@ -16,6 +16,10 @@ async function fixture(t) {
     const call=(op,args={})=>agent.handle('.',{kind:'agent',protocol:1,op,...args});
     return {base,repo,service,agent,call};
 }
+// Explicit settings override the release default.
+async function strict(f){await fs.mkdir(path.join(f.base,'cache'),{recursive:true});await fs.writeFile(path.join(f.base,'cache','agent-settings.json'),JSON.stringify({reviewPolicy:'strict'}));}
+
+async function tiered(f){await fs.mkdir(path.join(f.base,'cache'),{recursive:true});await fs.writeFile(path.join(f.base,'cache','agent-settings.json'),JSON.stringify({reviewPolicy:'tiered'}));}
 test('task baseline survives reload; unchanged existing edits and mixed same-status bytes remain distinct',async t=>{
     const f=await fixture(t);await fs.writeFile(path.join(f.repo,'existing.txt'),'user edit\n');
     const task=await f.service.scopeStart('.','task',['own.txt']);
@@ -31,7 +35,7 @@ test('task baseline survives reload; unchanged existing edits and mixed same-sta
     assert.equal((await reloaded.scopeReview('.',task.id,[])).files.find(x=>x.path==='existing.txt').classification,'mixed');
 });
 test('commit check inspects entire index and rejects outside scope, related meta and baseline contamination without writes',async t=>{
-    const f=await fixture(t);await fs.writeFile(path.join(f.repo,'existing.txt'),'user edit\n');
+    const f=await fixture(t);await strict(f);await fs.writeFile(path.join(f.repo,'existing.txt'),'user edit\n');
     const task=await f.service.scopeStart('.','task',['own.txt','own.txt.meta','existing.txt']);
     await fs.writeFile(path.join(f.repo,'own.txt'),'new');await fs.writeFile(path.join(f.repo,'own.txt.meta'),'meta');git(f.repo,'add','own.txt','existing.txt');
     const before=git(f.repo,'diff','--cached','--raw');
@@ -104,18 +108,25 @@ test('expired HEAD and branch baselines are archived intact and stop consuming r
     assert.equal((await fs.readdir(archived)).length,32);
     assert.deepEqual(await fs.readFile(path.join(archived,old[0].id+'.json')),before);
     await assert.rejects(store.review(current,old[0].id,[]),/ENOENT/);
-    const branchTask=await store.start({...current,branch:'feature'},'new branch',['own.txt']);
+    // 只在锚点提交上换分支：提交历史没变，任务照常延续，不归档；换分支同时 HEAD 也变了才过期。
+    assert.equal((await store.list('.',{...current,branch:'feature'}))[0].canContinue,true);
+    assert.equal((await store.list('.',{...current,branch:''}))[0].canContinue,false);
+    const moved={...current,head:'newer',branch:'feature'};
+    const branchTask=await store.start(moved,'new branch',['own.txt']);
     assert.equal((await store.list('.'))[0].id,branchTask.id);
     assert.equal((await fs.readdir(archived)).length,33);
-    for(let n=1;n<32;n++) await store.start({...current,branch:'feature'},'current '+n,['own.txt']);
-    await assert.rejects(store.start({...current,branch:'feature'},'full',['own.txt']),/32 项有效任务/);
+    for(let n=1;n<32;n++) await store.start(moved,'current '+n,['own.txt']);
+    // 满 32 项时不再报错：没有已完成的任务就归档范围内没有改动的最早任务，记录移到 expired。
+    const full=await store.start(moved,'full',['own.txt']);
+    assert.equal(full.archived.length,1);assert.match(full.archived[0].reason,/任务数已满/);
+    assert.equal((await fs.readdir(archived)).length,34);
     assert.equal((await store.list('module')).length,1);
     const isolated=new TaskScopeStore(path.join(f.base,'isolated'),f.repo);
     await isolated.start({...current,branch:'feature'},'isolated context',['own.txt']);
     assert.equal((await isolated.list('.')).length,1);
 });
 test('scope list reports HEAD changes without moving compatible baselines; new tasks keep pre-existing edits protected',async t=>{
-    const f=await fixture(t),old=await f.service.scopeStart('.','old',['existing.txt']);
+    const f=await fixture(t);await strict(f);const old=await f.service.scopeStart('.','old',['existing.txt']);
     git(f.repo,'commit','--allow-empty','-m','next HEAD');
     await fs.writeFile(path.join(f.repo,'existing.txt'),'unsubmitted user edit');
     const listed=await f.call('scopeList');
@@ -206,7 +217,10 @@ test('task extension snapshots only newly added paths and never rebaselines exis
     assert.equal(review.files.find(x=>x.path==='own.txt').classification,'observedSinceStart');
     assert.equal(review.files.find(x=>x.path==='existing.txt').classification,'preExisting');
     await fs.writeFile(path.join(f.repo,'existing.txt'),'user plus more');
-    review=await f.service.scopeReview('.',task.id,['existing.txt']);assert(review.blockers.some(b=>b.code==='MIXED_CHANGES'));
+    await fs.writeFile(path.join(f.base, "cache", "agent-settings.json"), JSON.stringify({reviewPolicy:"warn"}));
+    // warn 与 tiered 一样：未暂存的 mixed 文件在范围检查里不拦（整文件暂存时才拦或警告）；strict 仍报 MIXED_CHANGES。
+    review=await f.service.scopeReview('.',task.id,['existing.txt']);assert.equal(review.reviewPolicy,'warn');assert(!review.blockers.some(b=>b.code==='MIXED_CHANGES'));
+    await strict(f);review=await f.service.scopeReview('.',task.id,['existing.txt']);assert(review.blockers.some(b=>b.code==='MIXED_CHANGES'));
     assert.deepEqual(JSON.parse(await fs.readFile(filename,'utf8')).baseline,baseline);
     assert.equal((await f.call('scopeExtend',{id:task.id,paths:['../escape']})).ok,false);
 });
@@ -268,6 +282,55 @@ test('pure script commits do not require saving unrelated scenes while serialize
     status=(await f.service.snapshot(true)).repositories[0];
     preview=await f.call('prepare',{taskId:task.id,operation:{action:'commit',version:status.version,message:'resource'}});
     assert.equal(preview.ok,false);assert.match(preview.error,/unsaved scene/);assert.equal(git(f.repo,'rev-parse','HEAD'),head);
+});
+
+test('a commit for a task tells the editor check which files matter and carries its note about an unsaved tab outside them',async t=>{
+    const f=await fixture(t),scope=['view.prefab','view.prefab.meta','new/code.ts','new/code.ts.meta','new.meta'],task=await f.service.scopeStart('.','editor scope',scope);
+    const seen=[];f.service.host.checkEditor=async(change,relevant)=>{seen.push([change,relevant]);return 'assets/main.scene 在 Creator 里有未保存改动；它不在这次提交和任务的范围内，提交不包含这些改动。';};
+    await fs.writeFile(path.join(f.repo,'view.prefab'),'serialized');
+    let status=(await f.service.snapshot(true)).repositories[0];
+    let preview=await f.call('prepare',{taskId:task.id,operation:{action:'commitSelected',version:status.version,paths:['view.prefab'],message:'resource'}});
+    assert.equal(preview.ok,true,JSON.stringify(preview));
+    assert.deepEqual(seen,[[false,scope]],'the files of the commit and of its task, relative to the project');
+    assert.ok(preview.data.result.plan.warnings.some(text=>/main\.scene 在 Creator 里有未保存改动/.test(text)),JSON.stringify(preview.data.result.plan.warnings));
+    assert.equal((await f.call('execute',{token:preview.data.result.plan.token,digest:preview.data.result.digest})).ok,true);
+    assert.equal(f.service.task().editorFree,undefined,'a commit reads the files, so the editor waits for it');
+    for(let n=0;n<500&&f.service.task()?.status==='running';n++)await new Promise(r=>setTimeout(r,10));assert.equal(f.service.task().status,'success',f.service.task().log);
+    assert.deepEqual(seen[1],seen[0],'the same question again right before the commit');
+    // A new script, its .meta and the .meta of its new folder hold nothing the scene editor could have unsaved.
+    seen.length=0;await fs.mkdir(path.join(f.repo,'new'));for(const name of ['new/code.ts','new/code.ts.meta','new.meta'])await fs.writeFile(path.join(f.repo,name),'x');
+    status=(await f.service.snapshot(true)).repositories[0];
+    preview=await f.call('prepare',{taskId:task.id,operation:{action:'commitSelected',version:status.version,paths:['new/code.ts'],message:'script'}});
+    assert.equal(preview.ok,true,JSON.stringify(preview));assert.deepEqual([...preview.data.result.plan.paths].sort(),['new.meta','new/code.ts','new/code.ts.meta']);assert.deepEqual(seen,[],'the editor is not asked');
+    // Without a task nothing says which files matter, so any unsaved tab stops the commit as before.
+    await fs.writeFile(path.join(f.repo,'other.png'),'image');status=(await f.service.snapshot(true)).repositories[0];
+    await f.service.prepare({repo:'.',version:status.version,action:'commitSelected',paths:['other.png'],message:'image'});
+    assert.deepEqual(seen,[[false,undefined]]);
+    await assert.rejects(f.call('prepare',{operation:{action:'commitSelected',version:status.version,paths:['other.png'],message:'image',taskPaths:['x']}}).then(reply=>{if(!reply.ok)throw Error(reply.error);}),/taskPaths|未知|不支持|unknown/i,'the list of task files is never taken from a caller');
+});
+test('files of a submodule named in a task of the outer repository are pointed to the repository that can commit them',async t=>{
+    const f=await fixture(t),child=path.join(f.base,'child');
+    await fs.mkdir(child);git(child,'init','-b','dev');git(child,'config','user.name','Fixture');git(child,'config','user.email','fixture@example.invalid');
+    await fs.writeFile(path.join(child,'x.prefab'),'serialized\n');git(child,'add','.');git(child,'commit','-m','child');
+    git(f.repo,'-c','protocol.file.allow=always','submodule','add',child,'assets/sub');git(f.repo,'commit','-m','add submodule');
+    await f.service.snapshot(true);
+    // The editor tools need such a task to apply a prefab instance across repositories, so it is accepted, with the way to commit said at once.
+    const task=await f.service.scopeStart('.','mixed',['existing.txt','assets/sub/x.prefab']);
+    assert.match(task.warning,/1 个路径在子模块里.*assets\/sub\/x\.prefab 属于 assets\/sub.*repo:"assets\/sub".*如 x\.prefab/);
+    assert.equal((await f.service.scopeStart('.','plain',['existing.txt'])).warning,undefined);
+    assert.match((await f.service.scopeExtend('.',task.id,['assets/sub/y.prefab'])).warning,/assets\/sub\/y\.prefab 属于 assets\/sub/);
+    await fs.writeFile(path.join(f.repo,'assets/sub/x.prefab'),'edited\n');
+    const status=(await f.service.snapshot(true)).repositories.find(item=>item.id==='.');
+    const refused=await f.call('prepare',{taskId:task.id,operation:{action:'commitSelected',version:status.version,paths:['assets/sub/x.prefab'],message:'x'}});
+    assert.equal(refused.ok,false);assert.match(refused.error,/assets\/sub\/x\.prefab 在子模块 assets\/sub 里.*repo:"assets\/sub".*路径写 x\.prefab/);assert.doesNotMatch(refused.error,/文件状态变化/);
+    const other=await f.agent.handle('assets/sub',{kind:'agent',protocol:1,op:'scopeChanges',id:task.id});
+    assert.equal(other.ok,false);assert.match(other.error,/这个任务属于仓库 \.，不是 assets\/sub/);
+    // The editor tools compare project-relative paths, so a task of the submodule answers with its prefix.
+    const own=await f.service.scopeStart('assets/sub','child task',['x.prefab']);assert.equal(own.warning,undefined);
+    assert.deepEqual(await f.service.scopeTaskPaths(own.id),{paths:['assets/sub/x.prefab'],canContinue:true,repo:'assets/sub'});
+    assert.deepEqual((await f.service.scopeTaskPaths(task.id)).paths,['existing.txt','assets/sub/x.prefab','assets/sub/y.prefab']);
+    await assert.rejects(f.service.scopeStart('assets/sub','wrong',['assets/sub/x.prefab']),/应写成 x\.prefab/);
+    assert.equal(await f.service.scopeTaskPaths('00000000-0000-4000-8000-000000000000'),null);
 });
 
 async function finishTask(service) {
@@ -342,6 +405,241 @@ test('finished tasks are archived automatically when the capacity is reached',as
     assert.deepEqual(started.archived.map(item=>item.id),[tasks[3].id]);assert.match(started.archived[0].reason,/自动归档/);
     assert.deepEqual(await fs.readdir(path.join(cache,'agent-task-archives','completed')),[tasks[3].id+'.json']);
     assert.equal((await store.list('.',state)).length,32);assert.ok((await store.list('.',state)).some(item=>item.id===tasks[5].id),'a finished task with edits in scope stays');
-    await assert.rejects(store.start(dirty,'overflow',['more.txt']),/没有可自动归档的已完成任务/);
+    // 没有可归档的已完成任务时，归档范围内没有改动的最早任务（有改动的 tasks[5] 不动），不再报错。
+    const overflow=await store.start(dirty,'overflow',['more.txt']);
+    assert.equal(overflow.archived.length,1);assert.notEqual(overflow.archived[0].id,tasks[5].id);assert.match(overflow.archived[0].reason,/任务数已满/);
+    assert.deepEqual(await fs.readdir(path.join(cache,'agent-task-archives','expired')),[overflow.archived[0].id+'.json']);
     assert.equal((await store.start(state,'after commit',['later.txt'])).archived.map(item=>item.id).join(),tasks[5].id,'once its scope is clean the other finished task goes too');
+});
+
+async function scopedAction(f, taskId, action, fields = {}) {
+    const version = (await f.service.snapshot(true)).repositories[0].version;
+    const prepared = await f.call('prepare', {taskId, operation: {action, version, ...fields}});
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    const result = await f.call('execute', {token: prepared.data.result.plan.token, digest: prepared.data.result.digest});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    for (let n = 0; n < 500 && f.service.task()?.status === 'running'; n++) await new Promise(r => setTimeout(r, 10));
+    assert.equal(f.service.task().status, 'success', f.service.task().log);
+    return prepared.data.result;
+}
+test('scoped content and message-only amendments preserve the original baseline and continue after reload', async t => {
+    const f = await fixture(t);
+    await fs.writeFile(path.join(f.repo, 'existing.txt'), 'pre-existing user edit\n');
+    const task = await f.service.scopeStart('.', 'amend own work', ['own.txt']);
+    const filename = path.join(f.base, 'cache/agent-tasks', task.id + '.json');
+    const baseline = JSON.parse(await fs.readFile(filename, 'utf8')).baseline;
+    await fs.writeFile(path.join(f.repo, 'own.txt'), 'first\n');
+    await scopedAction(f, task.id, 'stage', {paths: ['own.txt']});
+    await scopedAction(f, task.id, 'commit', {message: 'original'});
+    const old = git(f.repo, 'rev-parse', 'HEAD'), parent = git(f.repo, 'rev-parse', 'HEAD^');
+    const author = git(f.repo, 'log', '-1', '--format=%an <%ae> %at');
+    await fs.writeFile(path.join(f.repo, 'own.txt'), 'amended staged\n');
+    await scopedAction(f, task.id, 'stage', {paths: ['own.txt']});
+    await fs.writeFile(path.join(f.repo, 'own.txt'), 'later unstaged\n');
+    const check = await f.call('commitCheck', {id: task.id, amendRevision: old});
+    assert.equal(check.ok, true, JSON.stringify(check));
+    assert.equal(check.data.result.canProceed, true, JSON.stringify(check));
+    await scopedAction(f, task.id, 'amendCommit', {revision: old, message: '修订内容\n'});
+    const next = git(f.repo, 'rev-parse', 'HEAD');
+    assert.notEqual(next, old); assert.equal(git(f.repo, 'rev-parse', 'HEAD^'), parent);
+    assert.equal(git(f.repo, 'log', '-1', '--format=%an <%ae> %at'), author);
+    assert.equal(git(f.repo, 'show', 'HEAD:own.txt'), 'amended staged');
+    assert.equal(await fs.readFile(path.join(f.repo, 'own.txt'), 'utf8'), 'later unstaged\n');
+    assert.equal((await f.call('commitCheck', {id: task.id})).data.result.canProceed, false);
+    const messageCheck = await f.call('commitCheck', {id: task.id, amendRevision: next});
+    assert.equal(messageCheck.data.result.canProceed, true, JSON.stringify(messageCheck));
+    const tree = git(f.repo, 'rev-parse', 'HEAD^{tree}');
+    await scopedAction(f, task.id, 'amendCommit', {revision: next, message: '仅修订说明\n'});
+    assert.equal(git(f.repo, 'rev-parse', 'HEAD^{tree}'), tree);
+    const saved = JSON.parse(await fs.readFile(filename, 'utf8'));
+    assert.deepEqual(saved.baseline, baseline);
+    assert.deepEqual(saved.commits.map(entry => entry.kind), ['commit', 'amend', 'amend']);
+    assert.equal(saved.commits[1].from, old); assert.equal(saved.commits[1].head, next);
+    const reloaded = new GitDesk(f.repo, path.join(f.base, 'cache'), {checkEditor: async () => {}});
+    const review = await reloaded.scopeReview('.', task.id, []);
+    assert.equal(review.canContinue, true);
+    assert.equal(review.files.find(file => file.path === 'existing.txt').classification, 'preExisting');
+});
+test('amend follows the active task policy, rejects paths and pins full current HEAD for empty-index scope checks', async t => {
+    const f = await fixture(t), task = await f.service.scopeStart('.', 'message', ['existing.txt']);
+    const version = (await f.service.snapshot(true)).repositories[0].version;
+    const revision = git(f.repo, 'rev-parse', 'HEAD');
+    const operation = {action: 'amendCommit', version, revision, message: 'changed'};
+    const strictCapabilities = (await f.call('capabilities')).data.result;
+    assert.equal(strictCapabilities.taskScopes.mcpRequiresTaskId, true);
+    assert.equal(strictCapabilities.actionParameters.amendCommit.taskIdRequired, true);
+    assert.equal(strictCapabilities.actionParameters.commitSelected.taskIdRequired, true);
+    assert.equal((await f.call('prepare', {operation})).code, 'TASK_REQUIRED');
+    // A message-only amend under tiered review has no files for an implicit task.
+    await tiered(f);
+    const free = await f.call('prepare', {operation});
+    assert.equal(free.ok, true, JSON.stringify(free)); assert.equal(free.data.result.implicitTask, undefined); assert.equal(free.data.result.executed, false);
+    assert.equal((await f.call('prepare', {taskId: task.id, operation: {...operation, paths: ['existing.txt']}})).ok, false);
+    for (const amendRevision of ['HEAD', revision.slice(0, 8), '0'.repeat(40), 42]) {
+        assert.equal((await f.call('commitCheck', {id: task.id, amendRevision})).ok, false);
+    }
+    const capabilities = (await f.call('capabilities')).data.result;
+    assert.equal(capabilities.actionParameters.amendCommit.explainBeforeUse, true);
+    assert.ok(capabilities.taskScopes.protectedActions.includes('amendCommit'));
+    assert.match(capabilities.rules.join('\n'), /amendCommit only rewrites an unpushed HEAD/);
+    assert.equal(capabilities.actionParameters.amendCommit.taskIdRequired, false);
+    assert.equal(git(f.repo, 'rev-parse', 'HEAD'), revision);
+});
+test('amend checks all staged paths, baseline contamination and missing related meta', async t => {
+    for (const mode of ['outside', 'preExisting', 'mixed', 'meta']) {
+        const f = await fixture(t);
+        // tiered 下范围内的 preExisting 暂存内容放行（见 review-policy.test.cjs），这里按 strict 断言旧口径。
+        if (mode === 'preExisting') await strict(f);
+        if (mode === 'mixed') await tiered(f);
+        if (mode === 'preExisting' || mode === 'mixed') {
+            await fs.writeFile(path.join(f.repo, 'own.txt'), 'before task\n');
+            git(f.repo, 'add', 'own.txt');
+        }
+        const task = await f.service.scopeStart('.', 'scope', ['own.txt', 'own.txt.meta']);
+        if (mode === 'mixed') {
+            await fs.writeFile(path.join(f.repo, 'own.txt'), 'mixed after task\n'); git(f.repo, 'add', 'own.txt');
+        } else if (mode === 'outside') {
+            await fs.writeFile(path.join(f.repo, 'outside.txt'), 'outside\n'); git(f.repo, 'add', 'outside.txt');
+        } else if (mode === 'meta') {
+            await fs.writeFile(path.join(f.repo, 'own.txt'), 'own\n'); git(f.repo, 'add', 'own.txt');
+            await fs.writeFile(path.join(f.repo, 'own.txt.meta'), 'dirty related meta\n');
+        }
+        const revision = git(f.repo, 'rev-parse', 'HEAD');
+        const check = await f.call('commitCheck', {id: task.id, amendRevision: revision});
+        assert.equal(check.data.result.canProceed, false, mode);
+        const version = (await f.service.snapshot(true)).repositories[0].version;
+        const prepared = await f.call('prepare', {taskId: task.id, operation: {action: 'amendCommit', version, revision, message: 'blocked'}});
+        assert.equal(prepared.ok, false, mode); assert.equal(prepared.code, 'SCOPE_BLOCKED', JSON.stringify(prepared));
+        assert.equal(git(f.repo, 'rev-parse', 'HEAD'), revision);
+    }
+});
+test('message-only amend refuses staged changes introduced after preview and external history changes', async t => {
+    for (const mode of ['index', 'head']) {
+        const f = await fixture(t), task = await f.service.scopeStart('.', 'stale', ['own.txt']);
+        const revision = git(f.repo, 'rev-parse', 'HEAD'), version = (await f.service.snapshot(true)).repositories[0].version;
+        const prepared = await f.call('prepare', {taskId: task.id, operation: {action: 'amendCommit', version, revision, message: 'planned'}});
+        assert.equal(prepared.ok, true, JSON.stringify(prepared));
+        if (mode === 'index') {
+            await fs.writeFile(path.join(f.repo, 'outside.txt'), 'late staged\n'); git(f.repo, 'add', 'outside.txt');
+        } else git(f.repo, 'commit', '--amend', '-m', 'external rewrite');
+        const before = git(f.repo, 'rev-parse', 'HEAD'), index = git(f.repo, 'diff', '--cached', '--raw');
+        const result = await f.call('execute', {token: prepared.data.result.plan.token, digest: prepared.data.result.digest});
+        assert.equal(result.ok, false, JSON.stringify(result));
+        assert.equal(git(f.repo, 'rev-parse', 'HEAD'), before); assert.equal(git(f.repo, 'diff', '--cached', '--raw'), index);
+        assert.equal(f.service.task(), null);
+        if (mode === 'head') assert.equal((await f.service.scopeReview('.', task.id, [])).canContinue, false);
+    }
+});
+test('amend failure never advances the task after a hook rejects or changes the committed result', async t => {
+    for (const mode of ['reject', 'rewrite']) {
+        const f = await fixture(t), task = await f.service.scopeStart('.', 'hook failure', ['existing.txt']);
+        const filename = path.join(f.base, 'cache/agent-tasks', task.id + '.json');
+        const before = JSON.parse(await fs.readFile(filename, 'utf8'));
+        const hooks = path.join(f.base, 'hooks'); await fs.mkdir(hooks); git(f.repo, 'config', 'core.hooksPath', hooks);
+        const hook = path.join(hooks, mode === 'reject' ? 'pre-commit' : 'commit-msg');
+        await fs.writeFile(hook, '#!/bin/sh\n' + (mode === 'reject' ? 'exit 1\n' : 'printf "hook changed message\\n" > "$1"\n'));
+        await fs.chmod(hook, 0o755);
+        const revision = git(f.repo, 'rev-parse', 'HEAD'), version = (await f.service.snapshot(true)).repositories[0].version;
+        const prepared = await f.call('prepare', {taskId: task.id, operation: {action: 'amendCommit', version, revision, message: 'expected message'}});
+        assert.equal(prepared.ok, true, JSON.stringify(prepared));
+        const result = await f.call('execute', {token: prepared.data.result.plan.token, digest: prepared.data.result.digest});
+        assert.equal(result.ok, true, JSON.stringify(result));
+        for (let n = 0; n < 500 && f.service.task()?.status === 'running'; n++) await new Promise(r => setTimeout(r, 10));
+        assert.equal(f.service.task().status, 'failed', f.service.task().log);
+        const saved = JSON.parse(await fs.readFile(filename, 'utf8')); assert.deepEqual(saved, before);
+        assert.equal((await f.service.scopeReview('.', task.id, [])).canContinue, mode === 'reject');
+        if (mode === 'reject') assert.equal(git(f.repo, 'rev-parse', 'HEAD'), revision);
+        else assert.notEqual(git(f.repo, 'rev-parse', 'HEAD'), revision);
+    }
+});
+test('MCP amend refuses a HEAD already contained in local remote tracking refs', async t => {
+    const f = await fixture(t), task = await f.service.scopeStart('.', 'published', ['existing.txt']);
+    const revision = git(f.repo, 'rev-parse', 'HEAD'); git(f.repo, 'update-ref', 'refs/remotes/origin/dev', revision);
+    const version = (await f.service.snapshot(true)).repositories[0].version;
+    const prepared = await f.call('prepare', {taskId: task.id, operation: {action: 'amendCommit', version, revision, message: 'blocked'}});
+    assert.equal(prepared.ok, false); assert.match(prepared.error, /已共享历史/);
+    assert.equal(git(f.repo, 'rev-parse', 'HEAD'), revision); assert.equal(f.service.task(), null);
+});
+
+test('MCP amend prepare blocks invalid, duplicate and missing asset metadata without relying on commitCheck', async t => {
+    const {mcpQuery} = require('../dist/mcp-bridge');
+    for (const mode of ['invalid', 'duplicate', 'missing']) {
+        const f = await fixture(t);
+        await fs.mkdir(path.join(f.repo, 'assets'));
+        const uuid = '12345678-1234-1234-1234-123456789abc';
+        await fs.writeFile(path.join(f.repo, 'assets/base.txt'), 'base');
+        await fs.writeFile(path.join(f.repo, 'assets/base.txt.meta'), JSON.stringify({uuid}));
+        git(f.repo, 'add', 'assets'); git(f.repo, 'commit', '-m', 'asset baseline');
+        const task = await f.service.scopeStart('.', 'asset amend', ['assets/new.txt', 'assets/new.txt.meta']);
+        await fs.writeFile(path.join(f.repo, 'assets/new.txt'), 'new');
+        if (mode !== 'missing') await fs.writeFile(path.join(f.repo, 'assets/new.txt.meta'), JSON.stringify({uuid:mode === 'duplicate' ? uuid : 'invalid-uuid'}));
+        git(f.repo, 'add', 'assets');
+        const before = git(f.repo, 'rev-parse', 'HEAD'), index = git(f.repo, 'diff', '--cached', '--raw');
+        const version = (await f.service.snapshot(true)).repositories[0].version;
+        const mapped = mcpQuery('git_desk_prepare', {taskId:task.id, operation:{action:'amendCommit',version,revision:before,message:'blocked'}});
+        const result = await f.agent.handle(mapped.repo, mapped.query);
+        assert.equal(result.ok,false,JSON.stringify(result));assert.equal(result.code,'META_BLOCKED',JSON.stringify(result));
+        assert.equal(git(f.repo,'rev-parse','HEAD'),before);assert.equal(git(f.repo,'diff','--cached','--raw'),index);assert.equal(f.service.task(),null);
+    }
+});
+
+test('an implicit task does not vouch for changes that already existed: tiered blocks whole-file inclusion, warn warns, a later preview reuses it',async t=>{
+    const f=await fixture(t);await tiered(f);
+    // 他人（或来历不明）的未提交改动已经在磁盘上，代理没建任务就直接预览整文件提交。
+    await fs.writeFile(path.join(f.repo,'existing.txt'),'colleague edit\n');
+    const version=async()=>(await f.service.snapshot(true)).repositories[0].version;
+    const blocked=await f.call('prepare',{operation:{action:'commitSelected',version:await version(),paths:['existing.txt'],message:'夹带'}});
+    assert.equal(blocked.ok,false,JSON.stringify(blocked));assert.equal(blocked.code,'SCOPE_BLOCKED');
+    assert.ok(blocked.blockers.some(item=>item.code==='MIXED_WHOLE_FILE'&&item.path==='existing.txt'&&/归属无法确认/.test(item.message)),JSON.stringify(blocked.blockers));
+    const id=blocked.implicitTask.id;
+    const review=await f.service.scopeReview('.',id,['existing.txt']);
+    const file=review.files.find(item=>item.path==='existing.txt');
+    assert.equal(file.classification,'mixed');assert.equal(file.unattributed,true);
+    assert.equal((await f.service.scopeList('.')).find(item=>item.id===id).implicit,true);
+    // 换成 warn：不拦，但逐个出警告；同一批路径复用刚才的隐式任务，不再新建。
+    await fs.writeFile(path.join(f.base,'cache','agent-settings.json'),JSON.stringify({reviewPolicy:'warn'}));
+    const warned=await f.call('prepare',{operation:{action:'commitSelected',version:await version(),paths:['existing.txt'],message:'看过警告'}});
+    assert.equal(warned.ok,true,JSON.stringify(warned));
+    assert.equal(warned.data.result.implicitTask.id,id);assert.equal(warned.data.result.implicitTask.reused,true);assert.equal(warned.data.result.implicitTask.created,false);
+    assert.ok(warned.data.result.reviewWarnings.some(item=>item.path==='existing.txt'&&item.code==='MIXED_WHOLE_FILE'),JSON.stringify(warned.data.result));
+    assert.equal((await f.service.scopeList('.')).length,1);
+    // 事先建的显式任务照旧：任务前就有、范围内没再动的改动在 tiered 下放行。
+    await tiered(f);
+    const explicit=await f.service.scopeStart('.','explicit',['existing.txt']);
+    const plain=await f.service.scopeReview('.',explicit.id,['existing.txt']);
+    assert.equal(plain.files.find(item=>item.path==='existing.txt').classification,'preExisting');assert.equal(plain.canProceed,true,JSON.stringify(plain.blockers));
+});
+
+test('at the task limit implicit tasks go before idle ones; explicit tasks with uncommitted changes in scope are never archived',async t=>{
+    const {TaskScopeStore}=require('../dist/task-scope'),f=await fixture(t),cache=path.join(f.base,'limit');
+    const store=new TaskScopeStore(cache,f.repo),state={repo:'.',head:'h',branch:'dev',version:'v',files:[]};
+    const touched=[];for(let n=0;n<31;n++)touched.push(await store.start(state,'busy '+n,['busy'+n+'.txt']));
+    const implicitTask=await store.start(state,'隐式任务：x',['busy0.txt'],{implicit:true});
+    // 同一路径集合再预览：复用这个隐式任务，不占新名额（显式任务不复用）。
+    const reused=await store.start(state,'隐式任务：x again',['busy0.txt'],{implicit:true});
+    assert.equal(reused.id,implicitTask.id);assert.equal(reused.reused,true);
+    assert.equal((await store.list('.',state)).length,32);
+    // 31 个显式任务范围内都有未提交改动，再加 1 个隐式任务，正好 32。
+    const dirty={...state,files:touched.map((_,n)=>({path:'busy'+n+'.txt',index:' ',worktree:'M',conflict:false,submodule:false,fingerprint:'b'.repeat(64)}))};
+    const next=await store.start(dirty,'next',['next.txt']);
+    assert.deepEqual(next.archived.map(item=>item.id),[implicitTask.id]);assert.match(next.archived[0].reason,/隐式任务/);
+    // 现在 32 个都是范围内有改动的显式任务：不再挤掉任何一个，新建失败并提示复用。
+    const dirtyAll={...dirty,files:[...dirty.files,{path:'next.txt',index:'?',worktree:'?',conflict:false,submodule:false,fingerprint:'c'.repeat(64)}]};
+    await assert.rejects(store.start(dirtyAll,'one more',['more.txt']),/32 项有效任务.*不能自动归档/);
+    assert.equal((await store.list('.',state)).length,32);
+    for(const task of touched)assert.ok((await store.list('.',state)).some(item=>item.id===task.id));
+    // 隐式任务也一样：没有可复用、可归档的，就报错，不挤掉别人的任务。
+    await assert.rejects(store.start(dirtyAll,'隐式任务：y',['more.txt'],{implicit:true}),/32 项有效任务/);
+});
+test('an unregistered nested repository does not block tasks for other files in the same repository',async t=>{
+    const f=await fixture(t),nested=path.join(f.repo,'vendor-plugin');
+    await fs.mkdir(nested);git(nested,'init','-b','main');git(nested,'config','user.name','Fixture');git(nested,'config','user.email','fixture@example.invalid');
+    await fs.writeFile(path.join(nested,'a.txt'),'a\n');git(nested,'add','.');git(nested,'commit','-m','nested');
+    const task=await f.service.scopeStart('.','own file',['own.txt']);
+    await fs.writeFile(path.join(f.repo,'own.txt'),'mine\n');
+    const review=await f.service.scopeReview('.',task.id,['own.txt']);
+    assert.equal(review.canProceed,true);
+    assert.ok(!review.files.some(file=>file.path.endsWith('/')),JSON.stringify(review.files));
+    await fs.mkdir(path.join(f.repo,'plain-dir'));await fs.writeFile(path.join(f.repo,'plain-dir','b.txt'),'b\n');
+    assert.equal((await f.service.scopeReview('.',task.id,['own.txt'])).canProceed,true);
 });

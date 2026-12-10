@@ -196,3 +196,26 @@ test('a single-use merge plan cannot be reused to start another task',async t=>{
     const f=await fixture(t),{target}=await branches(f.repo),preview=await plan(f.desk,'beginMerge',{revision:target});
     const result=await finish(f.desk,preview);assert.equal(result.status,'success',result.log);assert.throws(()=>f.desk.execute(preview.token));
 });
+async function withModule(f){
+    const child=path.join(f.base,'child');await fs.mkdir(child);git(child,'init','-b','dev');git(child,'config','user.name','T');git(child,'config','user.email','t@example.invalid');git(child,'config','commit.gpgSign','false');
+    await fs.writeFile(path.join(child,'c.txt'),'one\n');git(child,'add','.');git(child,'commit','-m','c1');
+    execFileSync('git',['-c','protocol.file.allow=always','submodule','add','-q',child,'lib'],{cwd:f.repo});git(f.repo,'commit','-m','add lib');
+    const sub=path.join(f.repo,'lib');git(sub,'config','user.name','T');git(sub,'config','user.email','t@example.invalid');git(sub,'config','commit.gpgSign','false');
+    return sub;
+}
+test('merge proceeds past an unrelated moved submodule pointer and child edits, leaving them in place',async t=>{
+    const f=await fixture(t),sub=await withModule(f),{target}=await branches(f.repo);
+    await fs.writeFile(path.join(sub,'c.txt'),'two\n');git(sub,'commit','-qam','c2');const moved=tip(sub);await fs.writeFile(path.join(sub,'c.txt'),'child edit\n');
+    assert.match(git(f.repo,'status','--porcelain'),/^ M lib$/m);
+    await perform(f.desk,'merge',{revision:target});
+    assert.equal(git(f.repo,'rev-parse','HEAD^2'),target);assert.match(git(f.repo,'status','--porcelain'),/^ M lib$/m);
+    assert.equal(tip(sub),moved);assert.equal(await fs.readFile(path.join(sub,'c.txt'),'utf8'),'child edit\n');
+});
+test('merge still refuses a drifted submodule pointer the merge itself changes, unless pointers are allowed',async t=>{
+    const f=await fixture(t),sub=await withModule(f);
+    git(f.repo,'switch','-c','topic');await fs.writeFile(path.join(sub,'c.txt'),'upstream\n');git(sub,'commit','-qam','up');git(f.repo,'add','lib');git(f.repo,'commit','-m','bump lib');const target=tip(f.repo);
+    git(f.repo,'switch','dev');git(f.repo,'-c','protocol.file.allow=always','submodule','update','-q');await fs.writeFile(path.join(f.repo,'ours.txt'),'ours\n');git(f.repo,'add','ours.txt');git(f.repo,'commit','-m','ours');
+    await fs.writeFile(path.join(sub,'c.txt'),'local\n');git(sub,'commit','-qam','local');
+    await assert.rejects(plan(f.desk,'merge',{revision:target}),/子模块/);
+    assert.ok((await plan(f.desk,'merge',{revision:target,includePointers:true})).token,'explicitly allowed pointers keep the old behaviour');
+});

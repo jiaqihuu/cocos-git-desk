@@ -22,10 +22,17 @@ function projectId(root) {
 function dataDir(id, home = os.homedir()) { return path.join(home, dataDirName, id); }
 // url comes from git-desk.config.json (preview.url) or the Creator default; the port and the browser
 // profile are stable per project so an external browser can be reopened on the same debugging session.
+const previewUrls = new Map();
+function setPreviewUrl(project, value) {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('Invalid preview URL.');
+    previewUrls.set(fs.realpathSync(project), url.href);
+    return url.href;
+}
 function projectOptions(project, { url, projectId: id, home } = {}) {
     const root = fs.realpathSync(project);
     const resolved = id || projectId(root);
-    return { root, id: resolved, port: 19222 + parseInt(sha256(resolved).slice(0, 4), 16) % 10000, url: url || defaultUrl,
+    return { root, id: resolved, port: 19222 + parseInt(sha256(resolved).slice(0, 4), 16) % 10000, url: url || previewUrls.get(root) || defaultUrl,
         profile: path.join(dataDir(resolved, home), 'browser-profile') };
 }
 // One MCP for every client: the Python adapter next to this extension, served by the running Creator.
@@ -157,4 +164,13 @@ function browserArgs(options) {
     return ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + options.port,
         '--user-data-dir=' + options.profile, '--no-first-run', '--no-default-browser-check', options.url];
 }
-module.exports = { serverName, extensionDir, defaultUrl, begin, end, projectId, dataDir, projectOptions, configBlock, claudeEntry, mergeConfig, configureCodex, configureClaude, configureClients, codexConfigured, claudeConfigured, clientsConfigured, bundledSkills, browserCandidates, browserArgs };
+const profileNamePattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
+function profileOptions(project, profile = 'default') {
+    if (typeof profile !== 'string' || !profileNamePattern.test(profile)) throw Error('profile 只能是 1–32 位小写字母、数字或短横线（以字母或数字开头），例如 second');
+    const options = projectOptions(project);
+    if (profile === 'default') return { ...options, profileName: 'default' };
+    const offset = parseInt(crypto.createHash('sha256').update(options.root + '\0' + profile).digest('hex').slice(0, 4), 16) % 10000;
+    const port = 19222 + offset === options.port ? 19222 + (offset + 1) % 10000 : 19222 + offset;
+    return { ...options, profileName: profile, port, profile: options.profile + '-' + profile };
+}
+module.exports = { profileOptions, setPreviewUrl, serverName, extensionDir, defaultUrl, begin, end, projectId, dataDir, projectOptions, configBlock, claudeEntry, mergeConfig, configureCodex, configureClaude, configureClients, codexConfigured, claudeConfigured, clientsConfigured, bundledSkills, browserCandidates, browserArgs };

@@ -21,6 +21,7 @@
             "remotes",
             "reflog",
             "merge",
+            "rebaseStatus",
             "fileCompare",
             "worktreeCompare",
             "indexCompare",
@@ -57,7 +58,7 @@
   },
   {
     "name": "git_desk_task_start",
-    "description": "Save the current dirty baseline BEFORE editing; explicit exact relative paths, including related .meta. Per repository. Does not claim authorship. When the 32-task limit is reached, finished tasks (commits recorded and no change left in their paths) are archived automatically and listed under archived.",
+    "description": "Save a baseline before editing. List exact repository-relative paths, including related assets and .meta files. Start separate tasks for a parent and each submodule. The default strict review policy requires an explicit task for staging and committing. A baseline does not establish authorship.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -139,6 +140,39 @@
     }
   },
   {
+    "name": "git_desk_task_rebase",
+    "description": "After HEAD_CHANGED, test whether this task can continue on the current branch. Only its continuation anchor moves. Existing file classifications, approvals, the original baseline and the checkout are preserved. Review per-path refusals before proceeding.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string",
+          "description": "Repository ID from repositories; . is the main repository",
+          "default": "."
+        },
+        "id": {
+          "type": "string",
+          "description": "Existing scope task ID"
+        },
+        "context": {
+          "type": "string",
+          "description": "Explicit context ID returned by context list/register. creator is the current Creator project. Repository IDs are relative to that context. Tokens and task IDs do not cross contexts.",
+          "default": "creator"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "git_desk_task_list",
     "description": "List persisted task scopes for this repository.",
     "inputSchema": {
@@ -167,7 +201,7 @@
   },
   {
     "name": "git_desk_task_changes",
-    "description": "Classify current changes against a task baseline; mixed changes need manual splitting. Replies are compact by default; verbose: true for the full data.",
+    "description": "Classify changes against the original task baseline. Review pre-existing edits and mixed files according to the effective policy. Use verbose for complete details.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -226,6 +260,10 @@
         "verbose": {
           "type": "boolean",
           "description": "true returns the full data (file fingerprints, object ids, patch body); default replies are compact"
+        },
+        "amendRevision": {
+          "type": "string",
+          "description": "Full current HEAD SHA for an explicitly authorized amend; checks the whole index, including an empty index for message-only amendments."
         }
       },
       "required": [
@@ -242,7 +280,7 @@
   },
   {
     "name": "git_desk_prepare",
-    "description": "Prepare only. The agent reviews full paths/warnings; reuse existing human authorization within its scope. Ask only for new scope or destructive effects. stage/stageLines/commit/commitSelected require taskId. merge supports fast-forward and automatic conflict-free merge; finishMerge is available after reviewing the whole index. amendCommit is not exposed. Replies are compact by default; verbose: true for the full data.",
+    "description": "Preview an operation and review the paths, warnings and outgoing commits before execution. The default strict review policy requires an explicit taskId for stage, stageLines, commit, commitSelected and amendCommit. execute:true can combine preparation and execution for stage, commitSelected and a push pinned to the current HEAD. Push needs human confirmation in Creator. Check capabilities for the available actions and limits.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -252,7 +290,1945 @@
           "default": "."
         },
         "operation": {
-          "type": "object"
+          "type": "object",
+          "description": "Use the branch for the selected action. Check capabilities.actions for availability. To inspect one branch run git-desk-mcp.py --project DIR schema git_desk_prepare --action NAME.",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "forkResetPreferred",
+                "forkSmartGit",
+                "forkResetDev",
+                "merge",
+                "commitSelected",
+                "beginMerge",
+                "abortMerge",
+                "beginRebase",
+                "continueRebase",
+                "abortRebase",
+                "stageRebaseBinary",
+                "discardLines",
+                "discardFiles",
+                "restoreFiles",
+                "restoreStashFiles",
+                "stage",
+                "unstage",
+                "stageLines",
+                "unstageLines",
+                "resolveConflict",
+                "commit",
+                "amendCommit",
+                "finishMerge",
+                "addRemote",
+                "setRemoteUrl",
+                "setRemotePushUrl",
+                "resetRemotePushUrl",
+                "fetch",
+                "fetchAll",
+                "updateAll",
+                "push",
+                "syncPush",
+                "pull",
+                "switch",
+                "createBranch",
+                "createBranchAt",
+                "renameBranch",
+                "deleteBranch",
+                "setUpstream",
+                "unsetUpstream",
+                "checkoutRemote",
+                "createTag",
+                "deleteTag",
+                "stashPush",
+                "stashSelected",
+                "stashApply",
+                "stashDrop",
+                "syncSubmodules",
+                "lfsFetch",
+                "cherryPick"
+              ]
+            },
+            "version": {
+              "type": "string",
+              "description": "Repository version returned by status or repositories. Read it again after any change."
+            }
+          },
+          "required": [
+            "action",
+            "version"
+          ],
+          "oneOf": [
+            {
+              "title": "forkResetPreferred",
+              "description": "Reset the root and initialized submodules to a preferred branch. This overwrites local commits and tracked changes.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "forkResetPreferred"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "forkSmartGit",
+              "description": "Switch the root and initialized submodules using the configured branch rules.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "forkSmartGit"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "forkResetDev",
+              "description": "Reset to the requested branch and clean the listed untracked paths.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "forkResetDev"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "merge",
+              "description": "Merge a branch, fast-forwarding when possible, committing a clean merge and preserving conflicts for resolution.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "merge"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full SHA of the commit to merge."
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 5000,
+                  "description": "Message to use verbatim."
+                },
+                "includePointers": {
+                  "type": "boolean",
+                  "description": "Explicitly allow reviewed submodule pointer changes. Defaults to false."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "commitSelected",
+              "description": "Stage and commit only whole selected files. Other staged files stay staged. Supports execute:true on the outer request. The default strict policy requires taskId on the outer request. Other policies can create an implicit baseline.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "commitSelected"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "maxItems": 5000,
+                  "description": "Paths relative to the repository root, separated with forward slashes."
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 5000,
+                  "description": "Message to use verbatim."
+                },
+                "includePointers": {
+                  "type": "boolean",
+                  "description": "Explicitly allow reviewed submodule pointer changes. Defaults to false."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "paths",
+                "message"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "beginMerge",
+              "description": "Start a merge and stop for review before committing.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "beginMerge"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full SHA of the commit to merge."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "abortMerge",
+              "description": "Abort a regular merge started by Git Desk.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "abortMerge"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "mergeVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "abortVersion from the merge query."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "mergeVersion"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "beginRebase",
+              "description": "Replay linear local commits onto the pinned upstream. May stop at conflicts and never pushes.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "beginRebase"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full commit SHA (40 or 64 hex digits)."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "continueRebase",
+              "description": "Resume a Git Desk rebase using the reviewed index, without skipping commits or pushing.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "continueRebase"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "rebaseVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Snapshot version from rebaseStatus."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "rebaseVersion"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "abortRebase",
+              "description": "Abort a Git Desk rebase, discard the reviewed conflict resolutions and restore the original HEAD.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "abortRebase"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "rebaseVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Snapshot version from rebaseStatus."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "rebaseVersion"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "stageRebaseBinary",
+              "description": "Stage one independently resolved and reviewed binary file during a Git Desk rebase.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "stageRebaseBinary"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "rebaseVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Snapshot version from rebaseStatus."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "maxItems": 1,
+                  "description": "Paths relative to the repository root, separated with forward slashes."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "rebaseVersion",
+                "paths"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "discardLines",
+              "description": "Discard selected unstaged lines from the worktree without a backup.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "discardLines"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "lines": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "minItems": 1,
+                      "maxItems": 15000
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "version",
+                    "ids"
+                  ],
+                  "additionalProperties": false,
+                  "description": "File, partialVersion (as lines.version) and changed line IDs returned by diff with view=lines."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "lines"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "discardFiles",
+              "description": "Reset selected files in the worktree to their staged contents.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "discardFiles"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "description": "Paths relative to the repository root, separated with forward slashes."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "paths"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "restoreFiles",
+              "description": "Restore selected files in the worktree from a historical commit.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "restoreFiles"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "description": "Paths relative to the repository root, separated with forward slashes."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full commit SHA (40 or 64 hex digits)."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "paths",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "restoreStashFiles",
+              "description": "Restore whole files to the worktree from a stash and keep the stash.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "restoreStashFiles"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "description": "Paths relative to the repository root, separated with forward slashes."
+                },
+                "stashRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Stash reference such as stash@{0}."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full SHA of the stash commit matching stashRef."
+                },
+                "stashPart": {
+                  "type": "string",
+                  "enum": [
+                    "tracked",
+                    "index",
+                    "untracked"
+                  ],
+                  "description": "Part of the stash snapshot to restore (tracked worktree, index or untracked files)."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "paths",
+                "stashRef",
+                "revision",
+                "stashPart"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "stage",
+              "description": "Stage selected files. Supports execute:true on the outer request. The default strict policy requires taskId on the outer request. Other policies can create an implicit baseline.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "stage"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "maxItems": 5000,
+                  "description": "Paths relative to the repository root, separated with forward slashes."
+                },
+                "includePointers": {
+                  "type": "boolean",
+                  "description": "Explicitly allow reviewed submodule pointer changes. Defaults to false."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "paths"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "unstage",
+              "description": "Unstage selected files.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "unstage"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "maxItems": 5000,
+                  "description": "Paths relative to the repository root, separated with forward slashes."
+                },
+                "includePointers": {
+                  "type": "boolean",
+                  "description": "Explicitly allow reviewed submodule pointer changes. Defaults to false."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "paths"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "stageLines",
+              "description": "Stage selected lines. The default strict policy requires taskId on the outer request. Other policies can create an implicit baseline.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "stageLines"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "lines": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "minItems": 1,
+                      "maxItems": 15000
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "version",
+                    "ids"
+                  ],
+                  "additionalProperties": false,
+                  "description": "File, partialVersion (as lines.version) and changed line IDs returned by diff with view=lines."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "lines"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "unstageLines",
+              "description": "Unstage selected lines.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "unstageLines"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "lines": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "minItems": 1,
+                      "maxItems": 15000
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "version",
+                    "ids"
+                  ],
+                  "additionalProperties": false,
+                  "description": "File, partialVersion (as lines.version) and changed line IDs returned by diff with view=lines."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "lines"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "resolveConflict",
+              "description": "Stage a reviewed conflict resolution or take an available side.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "resolveConflict"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "resolution": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "content",
+                        "delete",
+                        "stage2",
+                        "stage3",
+                        "edited",
+                        "submodule"
+                      ]
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 0,
+                      "maxLength": 200000
+                    },
+                    "commit": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "version",
+                    "mode"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Use path and conflict.version from diff with area=conflict. Select stage2 or stage3 only when listed in sideChoices. An edited resolution backs up and saves up to 200000 characters before a separate mark-resolved step. For a submodule use a full SHA from conflict.submodule.choices. The index changes without moving the checkout."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "resolution"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "commit",
+              "description": "Commit the full index. Explicitly allow any included submodule pointers. The default strict policy requires taskId on the outer request. Other policies can create an implicit baseline.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "commit"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 5000,
+                  "description": "Message to use verbatim."
+                },
+                "includePointers": {
+                  "type": "boolean",
+                  "description": "Explicitly allow reviewed submodule pointer changes. Defaults to false."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "message"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "amendCommit",
+              "description": "Amend an unpushed HEAD with the entire index. Paths are not accepted. The default strict policy requires taskId on the outer request. Other policies can create an implicit baseline.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "amendCommit"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full SHA of the current HEAD."
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 5000,
+                  "description": "Message to use verbatim."
+                },
+                "includePointers": {
+                  "type": "boolean",
+                  "description": "Explicitly allow reviewed submodule pointer changes. Defaults to false."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "revision",
+                "message"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "finishMerge",
+              "description": "Finish a regular merge after reviewing the entire index.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "finishMerge"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "mergeVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Use merge.version when canFinish is true."
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 5000,
+                  "description": "Message to use verbatim."
+                },
+                "includePointers": {
+                  "type": "boolean",
+                  "description": "Explicitly allow reviewed submodule pointer changes. Defaults to false."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "mergeVersion",
+                "message"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "addRemote",
+              "description": "Add a remote.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "addRemote"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "remoteVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "remoteVersion from the remotes query."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                },
+                "url": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote URL."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "remoteVersion",
+                "remote",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "setRemoteUrl",
+              "description": "Change the fetch URL of a remote.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "setRemoteUrl"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "remoteVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "remoteVersion from the remotes query."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                },
+                "url": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote URL."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "remoteVersion",
+                "remote",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "setRemotePushUrl",
+              "description": "Set a separate push URL for a remote.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "setRemotePushUrl"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "remoteVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "remoteVersion from the remotes query."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                },
+                "url": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote URL."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "remoteVersion",
+                "remote",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "resetRemotePushUrl",
+              "description": "Remove the separate push URL for a remote.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "resetRemotePushUrl"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "remoteVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "remoteVersion from the remotes query."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "remoteVersion",
+                "remote"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "fetch",
+              "description": "Fetch remote references for this repository without modifying local branches or files.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "fetch"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                }
+              },
+              "required": [
+                "action",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "fetchAll",
+              "description": "Fetch remote references for all initialized repositories.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "fetchAll"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                }
+              },
+              "required": [
+                "action",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "updateAll",
+              "description": "Update all repositories in the Creator project. Diverged branches may be rebased. Does not push.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "updateAll"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                }
+              },
+              "required": [
+                "action",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "push",
+              "description": "Push the current branch. With an upstream, pin HEAD to fast-forward all outgoing commits. Without an upstream, preview initial publication.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "push"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full SHA of the current HEAD. The current remote tip must be an ancestor."
+                }
+              },
+              "required": [
+                "action",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "syncPush",
+              "description": "Synchronize the current branch before pushing, only with explicit authorization. Local commits may be rebased.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "syncPush"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                },
+                "includePointers": {
+                  "type": "boolean",
+                  "description": "Explicitly allow reviewed submodule pointer changes. Defaults to false."
+                }
+              },
+              "required": [
+                "action",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "pull",
+              "description": "Fast-forward from the upstream of the current branch.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "pull"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                },
+                "includePointers": {
+                  "type": "boolean",
+                  "description": "Explicitly allow reviewed submodule pointer changes. Defaults to false."
+                },
+                "reopenPrefab": {
+                  "type": "boolean",
+                  "description": "Close a clean Prefab, pull, reopen it and restore selection by node path. Unsaved changes still block the pull. Only available in the Creator project."
+                }
+              },
+              "required": [
+                "action",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "switch",
+              "description": "Switch to an existing local branch.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "switch"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "createBranch",
+              "description": "Create and switch to a new branch, starting at HEAD unless a revision is given.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "createBranch"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full commit SHA (40 or 64 hex digits)."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "createBranchAt",
+              "description": "Create a branch at a pinned commit without switching.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "createBranchAt"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full commit SHA (40 or 64 hex digits)."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "renameBranch",
+              "description": "Rename an inactive local branch.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "renameBranch"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full current SHA of the local branch."
+                },
+                "newBranch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "New local branch name."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch",
+                "revision",
+                "newBranch"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "deleteBranch",
+              "description": "Delete a fully merged, inactive local branch.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "deleteBranch"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full current SHA of the local branch."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "setUpstream",
+              "description": "Set the upstream of a local branch.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "setUpstream"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full current SHA of the local branch."
+                },
+                "remoteBranch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote-tracking reference such as refs/remotes/origin/main."
+                },
+                "upstreamRevision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full current SHA of the chosen remote-tracking reference."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch",
+                "revision",
+                "remoteBranch",
+                "upstreamRevision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "unsetUpstream",
+              "description": "Remove the upstream of a local branch.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "unsetUpstream"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full current SHA of the local branch."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "checkoutRemote",
+              "description": "Create and switch to a local branch from a remote-tracking reference.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "checkoutRemote"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Local branch name."
+                },
+                "remoteBranch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote-tracking reference such as refs/remotes/origin/main."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full commit SHA (40 or 64 hex digits)."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "branch",
+                "remoteBranch",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "createTag",
+              "description": "Create a local tag. Only annotated tags require and accept a message.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "createTag"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Tag name."
+                },
+                "tagKind": {
+                  "type": "string",
+                  "enum": [
+                    "lightweight",
+                    "annotated"
+                  ],
+                  "description": "Tag type, lightweight or annotated."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full commit SHA (40 or 64 hex digits)."
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 5000,
+                  "description": "Message to use verbatim."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "tag",
+                "tagKind",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "deleteTag",
+              "description": "Delete a local tag.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "deleteTag"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Tag name."
+                },
+                "tagObject": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Object ID from the tags query to pin the tag being deleted."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "tag",
+                "tagObject"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "stashPush",
+              "description": "Save current changes in a stash and remove them from the worktree.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "stashPush"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 5000,
+                  "description": "Message to use verbatim."
+                },
+                "includeUntracked": {
+                  "type": "boolean",
+                  "description": "Also include untracked files."
+                }
+              },
+              "required": [
+                "action",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "stashSelected",
+              "description": "Stash selected whole files, including paired assets and metadata.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "stashSelected"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "maxItems": 5000,
+                  "description": "Paths relative to the repository root, separated with forward slashes."
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 5000,
+                  "description": "Message to use verbatim."
+                },
+                "includeUntracked": {
+                  "type": "boolean",
+                  "description": "Also include untracked files."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "paths"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "stashApply",
+              "description": "Apply a stash and keep it.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "stashApply"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "stashRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Stash reference such as stash@{0}."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full SHA of the stash commit matching stashRef."
+                },
+                "restoreIndex": {
+                  "type": "boolean",
+                  "description": "Restore the saved index too."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "stashRef",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "stashDrop",
+              "description": "Delete a stash.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "stashDrop"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "stashRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Stash reference such as stash@{0}."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full SHA of the stash commit matching stashRef."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "stashRef",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "syncSubmodules",
+              "description": "Check out submodules at their parent pins, optionally limited to selected paths.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "syncSubmodules"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "description": "Submodule paths relative to this repository."
+                }
+              },
+              "required": [
+                "action",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "lfsFetch",
+              "description": "Fetch LFS objects without replacing worktree files.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "lfsFetch"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "remote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Remote name."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full commit SHA (40 or 64 hex digits)."
+                }
+              },
+              "required": [
+                "action",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "title": "cherryPick",
+              "description": "Apply a commit to the worktree without staging or committing it. Review the result before committing selected files.",
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "cherryPick"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Repository version returned by status or repositories. Read it again after any change."
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Full commit SHA (40 or 64 hex digits)."
+                },
+                "mainline": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16,
+                  "description": "Required only for a merge commit. Parent numbers start at 1."
+                },
+                "includePointers": {
+                  "type": "boolean",
+                  "description": "Explicitly allow reviewed submodule pointer changes. Defaults to false."
+                }
+              },
+              "required": [
+                "action",
+                "version",
+                "revision"
+              ],
+              "additionalProperties": false
+            }
+          ]
         },
         "taskId": {
           "type": "string"
@@ -265,6 +2241,20 @@
         "verbose": {
           "type": "boolean",
           "description": "true returns the full data (file fingerprints, object ids, patch body); default replies are compact"
+        },
+        "execute": {
+          "type": "boolean",
+          "description": "true runs the plan right after prepare (stage, commitSelected, push with revision only); the reply adds execution with the final job status"
+        },
+        "wait": {
+          "type": "boolean",
+          "description": "With execute:true: false returns as soon as the job has started"
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000,
+          "description": "With execute:true: how long to wait for the job to finish; default 45000"
         }
       },
       "required": [
@@ -277,11 +2267,12 @@
       "destructiveHint": false,
       "idempotentHint": false,
       "openWorldHint": false
-    }
+    },
+    "timeoutClass": "long"
   },
   {
     "name": "git_desk_execute",
-    "description": "Execute an authorized reviewed one-time plan using its exact token and digest. Rechecks scope. By default the call waits for the task to finish (wait: true, waitMs default 45000, max 60000) and returns its final status; if requiresPolling is still true, continue with git_desk_task_status and waitMs instead of calling in a loop. A caller that arrives while another operation runs queues for up to 45 s. Never retry failed/uncertain writes.",
+    "description": "Execute an authorized reviewed one-time plan using its exact token and digest. Rechecks scope. By default the call waits for the task to finish (wait: true, waitMs default 45000, max 300000) and returns its final status with jobId (execution job ID, also as id); if requiresPolling is still true, continue with git_desk_task_status {jobId, waitMs} instead of calling in a loop. A caller that arrives while another operation runs queues for up to 45 s. Never retry failed/uncertain writes. A refused plan never ran anything and names its cause: PLAN_EXPIRED (with expiresAt), PLAN_DIGEST_MISMATCH (echo the prepare digest unchanged), PLAN_REPO_MISMATCH (use the repo/context of prepare) or PLAN_UNKNOWN (already executed, pushed out or forgotten); prepare again. push, syncPush, deleteBranch, forkResetPreferred and forkResetDev also need a person to click Confirm in a Creator dialog (you cannot approve it; chat consent does not replace it): HUMAN_DECLINED means do not retry unless the user asks again, HUMAN_CONFIRMATION_TIMEOUT means ask the user before a new prepare, HUMAN_CONFIRMATION_REQUIRED means no Creator UI (headless).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -308,7 +2299,7 @@
         "waitMs": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 60000,
+          "maximum": 300000,
           "description": "How long to wait for the task to finish; default 45000"
         }
       },
@@ -323,11 +2314,12 @@
       "destructiveHint": true,
       "idempotentHint": false,
       "openWorldHint": true
-    }
+    },
+    "timeoutClass": "long"
   },
   {
     "name": "git_desk_task_status",
-    "description": "Read the current Git operation status (not a scope task ID). While the task is running the call waits up to waitMs (default 5000, max 100000) before answering, so one call replaces a polling loop; requiresPolling says whether it is still running. No automatic write retry.",
+    "description": "Read a Git operation (execution job) status. Identify it by jobId (the id/jobId returned by git_desk_execute or git_desk_worktree_execute), by the plan token you executed, or omit both for the current or last job. taskId is the old name of jobId, kept for compatibility; it is not a scope task ID. The current job and the last 16 finished jobs can be read, so a job replaced by a later operation (for example one started in the panel) is still found, also after the extension reloads (finished jobs are kept on disk; one still running during the reload can be read once it ends). While the job is running the call waits up to waitMs (default 5000, max 300000) before answering, so one call replaces a polling loop; requiresPolling says whether it is still running. TASK_NOT_FOUND means the job is no longer kept: read status, never retry the write.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -336,8 +2328,17 @@
           "description": "Repository ID from repositories; . is the main repository",
           "default": "."
         },
+        "jobId": {
+          "type": "string",
+          "description": "Execution job ID (jobId/id from git_desk_execute or git_desk_worktree_execute)"
+        },
         "taskId": {
-          "type": "string"
+          "type": "string",
+          "description": "Old name of jobId (execution job ID, not a scope task ID); prefer jobId"
+        },
+        "token": {
+          "type": "string",
+          "description": "Plan token passed to git_desk_execute; finds the job it started (last 16)"
         },
         "logLimit": {
           "type": "integer",
@@ -352,7 +2353,7 @@
         "waitMs": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 100000,
+          "maximum": 300000,
           "description": "Long-poll budget while the task is running; 0 answers immediately"
         }
       },
@@ -364,7 +2365,8 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
-    }
+    },
+    "timeoutClass": "long"
   },
   {
     "name": "git_desk_context_list",
@@ -508,7 +2510,7 @@
   },
   {
     "name": "git_desk_worktree_execute",
-    "description": "Execute reviewed worktree plan using exact token/digest, then poll task status. Never automatically retry uncertain writes.",
+    "description": "Execute reviewed worktree plan using exact token/digest; the reply carries jobId (also id). Then wait with git_desk_task_status {jobId, waitMs}. Never automatically retry uncertain writes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -543,14 +2545,15 @@
   },
   {
     "name": "git_desk_scope_review",
-    "description": "Request review only when effective policy or unresolved scope requires human judgment, or the user explicitly asks. No MCP approval operation. Approval includes exact content in a task and never executes Git.",
+    "description": "Request review of exact file contents or read the status of a request. Use mode=approve only after the user has explicitly approved the content in chat. Record that approval in userApproval. Approval runs no Git operation and never grants permission to commit or push.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "mode": {
           "enum": [
             "request",
-            "status"
+            "status",
+            "approve"
           ]
         },
         "taskId": {
@@ -602,6 +2605,12 @@
             "validation"
           ],
           "additionalProperties": false
+        },
+        "userApproval": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "mode=approve only: the user's approval in chat, quoted or summarized; stored in the review record"
         }
       },
       "required": [
@@ -618,7 +2627,7 @@
   },
   {
     "name": "creator_asset_query",
-    "description": "Look up one asset by uuid, db:// url or file path (uuid, url, file, type, importer, validity), or search assets by name substring with an optional cc type (for example cc.Prefab, cc.SceneAsset, cc.SpriteFrame) with a bounded result count. Read-only; asset-db of the running Creator.",
+    "description": "Look up one asset by uuid, db:// url or file path (uuid, url, file, type, importer, validity, and sha256 of the file, which is what the write tools take as expectedSha256; a name search returns no hash), or search assets by name substring with an optional cc type (for example cc.Prefab, cc.SceneAsset, cc.SpriteFrame) with a bounded result count. Read-only; asset-db of the running Creator.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -665,7 +2674,7 @@
   },
   {
     "name": "creator_asset_open",
-    "description": "Open an asset in Creator as a person would: scripts in the external editor, scenes and prefabs in the scene editor (Creator asks about unsaved changes itself). Refused while a Git operation runs. Use only within the task the person authorized.",
+    "description": "Open an asset in Creator as a person would: scripts in the external editor, scenes and prefabs in the scene editor. A scene or prefab that is already the open one is left as it is (alreadyOpen), never reloaded; node uuids of a prefab change each time it is opened. Refused while a Git operation works on the checkout, and for a scene or prefab while the current one has unsaved edits. Use only within the task the person authorized.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -729,7 +2738,7 @@
   },
   {
     "name": "creator_assets_refresh",
-    "description": "Refresh the asset database for a db:// folder or file (default db://assets), then report readiness. Needed after files changed outside Creator (git pull, merge, scripts). Refused while a Git operation runs.",
+    "description": "Refresh the asset database for a db:// folder or file (default db://assets), then report readiness; warns when tabs have unsaved edits. With reimport:true, a single asset url under db://assets and taskId, re-imports that asset instead, which may update its .meta: the .meta path is added to the task when outside it (with a taskId), and a scene or prefab with unsaved edits or a Git LFS pointer is refused. A refresh does not release a tab that holds unsaved edits on top of a file older than the one on disk: that is for the person to settle in Creator. Refused while a Git operation works on the checkout.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -737,6 +2746,14 @@
           "type": "string",
           "minLength": 5,
           "maxLength": 1024
+        },
+        "reimport": {
+          "type": "boolean"
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         }
       },
       "required": [],
@@ -767,7 +2784,7 @@
   },
   {
     "name": "creator_script_diagnostics",
-    "description": "Run the project TypeScript no-emit check with the project tsconfig and installed TypeScript; returns error count and the first diagnostics with file, line and column. Read-only, no build output; may take a minute on this project.",
+    "description": "Run the project TypeScript no-emit check with the project tsconfig and installed TypeScript; returns error count and the first diagnostics with file, line and column. Read-only, no build output; the reply carries elapsedMs. The check is stopped after 110 s: completed:false or timedOut:true means the counts are incomplete, not a clean result. A non-zero exit with no diagnostics (for example 127 when node is missing) is also completed:false with the raw output in unparsed. A tsc that cannot start is an error, never errorCount 0.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -849,7 +2866,7 @@
   },
   {
     "name": "creator_asset_write",
-    "description": "Write a whole text asset through Creator's asset database so it is re-imported (prefab, scene, json, ts, ...). Guarded: the project-relative path must be inside the given Git Desk task (taskId), overwriting an existing asset needs expectedSha256 from creator_asset_query (refused when the file changed since), scenes/prefabs must parse as Creator serialization and every __uuid__ they reference must exist. create:true for a new asset. Never writes .meta; use creator_asset_meta. Content ≤ 8 MB.",
+    "description": "Write a whole text asset through Creator's asset database so it is re-imported (prefab, scene, json, ts, ...). Guarded: overwriting an existing asset needs the sha256 from creator_asset_query as expectedSha256 (refused when the file changed since), a scene or prefab open in Creator is refused (close a prefab with creator_scene_close first; a scene cannot be closed, so edit it with the scene tools, or open another scene with creator_scene_open before a whole-file write), scenes/prefabs must parse as Creator serialization and every __uuid__ they reference must exist. create:true for a new asset, which also needs an existing folder (with a taskId, the asset and its .meta are added to the task). Never writes .meta; use creator_asset_meta. Content ≤ 8 MB. To turn a node into a prefab prefer creator_prefab_create. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -865,7 +2882,8 @@
         "taskId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
         },
         "expectedSha256": {
           "type": "string",
@@ -878,8 +2896,7 @@
       },
       "required": [
         "url",
-        "content",
-        "taskId"
+        "content"
       ],
       "additionalProperties": false
     },
@@ -892,7 +2909,7 @@
   },
   {
     "name": "creator_asset_delete",
-    "description": "Delete one asset (and its .meta) through the asset database. The path must be inside the given Git Desk task; directories are refused.",
+    "description": "Delete one asset (and its .meta) through the asset database. The path and its .meta is added to the given Git Desk task when outside it (with a taskId); expectedSha256 is the sha256 creator_asset_query returned, and the call is refused when the file changed since. Directories, and scenes or prefabs open in Creator, are refused. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -904,12 +2921,18 @@
         "taskId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
         }
       },
       "required": [
         "url",
-        "taskId"
+        "expectedSha256"
       ],
       "additionalProperties": false
     },
@@ -921,8 +2944,146 @@
     }
   },
   {
+    "name": "creator_asset_move",
+    "description": "Move or rename one asset file through the asset database; the .meta follows and the uuid stays, so serialized references stay valid, while paths hard-coded in scripts do not follow. Source, target and both .meta paths is added to the given Git Desk task when outside it (with a taskId). Refused for directories, an existing target or leftover .meta (never overwrites), a missing target folder, a changed extension, a case-only rename, or a scene or prefab open in Creator. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1024
+        },
+        "target": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1024
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "creator_asset_copy",
+    "description": "Copy one asset file through the asset database; the copy gets a new uuid. Target and its .meta is added to the given Git Desk task when outside it (with a taskId). Refused for directories, an existing target or leftover .meta (never overwrites), a missing target folder, a changed extension, a scene or prefab with unsaved edits in Creator, or a source that is still a Git LFS pointer. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1024
+        },
+        "target": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1024
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "creator_asset_mkdir",
+    "description": "Create one folder under db://assets through the asset database. The parent must exist and the folder's .meta path is added to the given Git Desk task when outside it (with a taskId). taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1024
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "creator_asset_import",
+    "description": "Copy one file from outside the project into db://assets through the asset database, for example an exported design slice. source is an absolute path to a regular file up to 16 MB, outside the project and inside an allowed folder (Downloads, Desktop, Documents, Pictures, the system temp folder or Git Desk's debug output; no hidden folders; more only via the user's GIT_DESK_IMPORT_ROOTS), without a .meta next to it and not a Git LFS pointer; target must not exist, must keep the extension, cannot be a scene or prefab (use creator_asset_write), and it and its .meta is added to the given Git Desk task when outside it (with a taskId). taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 4096
+        },
+        "target": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1024
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "creator_asset_meta",
-    "description": "Read an asset's .meta through the asset database, or with meta (a JSON object) and taskId save it. Saving is guarded by the task scope.",
+    "description": "Read an asset's .meta through the asset database (sha256 is available only when it matches disk), or save it with meta (a JSON object), taskId and expectedSha256 from that read. The .meta path is added to the task when outside it (with a taskId). Refused when the .meta changed since, and for a scene or prefab open in Creator with unsaved edits. A stale read returns sha256:null and diagnostic diskSha256. A save refuses a stale asset database even with the current disk hash; refresh the asset and read it again. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -937,7 +3098,13 @@
         "taskId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
         }
       },
       "required": [
@@ -946,9 +3113,9 @@
       "additionalProperties": false
     },
     "annotations": {
-      "readOnlyHint": true,
+      "readOnlyHint": false,
       "destructiveHint": false,
-      "idempotentHint": true,
+      "idempotentHint": false,
       "openWorldHint": false
     }
   },
@@ -1021,7 +3188,7 @@
   },
   {
     "name": "creator_scene_tree",
-    "description": "Editor-side node tree of the scene or prefab currently open in Creator (not the running game): uuid, name, path, depth, active, type, prefab flag, child count. uuid narrows to a subtree; depth and limit bound the output.",
+    "description": "Editor-side node tree of the scene or prefab currently open in Creator (not the running game): uuid, name, path, depth, active, type, prefab flag, child count. uuid narrows to a subtree; depth and limit bound the output. prefab is true for any node with a prefab asset, which in prefab mode means every node of the prefab. The two rows above the prefab root there (<name>-scene and should_hide_in_hierarchy) are Creator's own shell with prefab false: they are not in the prefab file, and the editing tools refuse them; prefabState 2 or 3 marks an instance root, and isNested, isAddedChild and readonly appear when set.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1077,7 +3244,7 @@
   },
   {
     "name": "creator_node_create",
-    "description": "Create an empty child node under a parent in the open scene or prefab. Needs taskId: the open scene/prefab must be inside that Git Desk task. Takes an undo snapshot first; nothing is saved until creator_scene_save.",
+    "description": "Create an empty child node under a parent in the open scene or prefab, recorded as one undo step and confirmed from the node tree. The parent must exist and cannot be outside the prefab root. With a taskId, the open scene/prefab is added to that Git Desk task when outside it. Nothing is saved until creator_scene_save. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1094,13 +3261,19 @@
         "taskId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
         }
       },
       "required": [
         "parent",
-        "name",
-        "taskId"
+        "name"
       ],
       "additionalProperties": false
     },
@@ -1113,7 +3286,7 @@
   },
   {
     "name": "creator_node_remove",
-    "description": "Remove a node (with children) from the open scene or prefab. Task-scoped, undoable, unsaved until creator_scene_save.",
+    "description": "Remove a node (with children) from the open scene or prefab, recorded as one undo step and confirmed from the node tree. The scene root and the prefab root cannot be removed; a node Creator filters out (inside a prefab instance) is reported as refused. Task-scoped, unsaved until creator_scene_save. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1125,12 +3298,18 @@
         "taskId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
         }
       },
       "required": [
-        "uuid",
-        "taskId"
+        "uuid"
       ],
       "additionalProperties": false
     },
@@ -1142,8 +3321,93 @@
     }
   },
   {
+    "name": "creator_node_move",
+    "description": "Reparent and/or reorder a node in the open scene or prefab, recorded as one undo step and confirmed from the node tree afterwards. Give parent (needs keepWorldTransform: true keeps the world position, false the local one) and/or siblingIndex (0-based position under the final parent; default: stays in place, or last after a reparent). The scene root and the prefab root cannot move. Task-scoped, unsaved until creator_scene_save. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "parent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "siblingIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "keepWorldTransform": {
+          "type": "boolean"
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
+        }
+      },
+      "required": [
+        "uuid"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "creator_node_duplicate",
+    "description": "Duplicate a node with its children next to the original in the open scene or prefab, recorded as one undo step. Returns the new uuid and the copy's node list. The scene root and the prefab root cannot be duplicated. Task-scoped, unsaved until creator_scene_save. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
+        }
+      },
+      "required": [
+        "uuid"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "creator_component_add",
-    "description": "Add a component by class name (for example cc.UITransform, cc.Sprite, or a project script class name) to a node. Task-scoped, undoable, unsaved until creator_scene_save.",
+    "description": "Add a component by class name (for example cc.UITransform, cc.Sprite, or a project script class), recorded as one undo step. Confirmed from the node; refused when Creator adds nothing. Returns the added components with their uuids. Task-scoped, unsaved until creator_scene_save. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1160,13 +3424,19 @@
         "taskId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
         }
       },
       "required": [
         "uuid",
-        "component",
-        "taskId"
+        "component"
       ],
       "additionalProperties": false
     },
@@ -1179,7 +3449,7 @@
   },
   {
     "name": "creator_component_remove",
-    "description": "Remove a component from a node by its component uuid (from creator_node_inspect). Task-scoped, undoable, unsaved until creator_scene_save.",
+    "description": "Remove a component from a node, the way the inspector does: uuid is the node, component is the component uuid from creator_node_inspect. Judged by the node afterwards, not by what Creator answers: refused when the component is still there. Task-scoped, undoable, unsaved until creator_scene_save. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1196,13 +3466,19 @@
         "taskId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
         }
       },
       "required": [
         "uuid",
-        "component",
-        "taskId"
+        "component"
       ],
       "additionalProperties": false
     },
@@ -1215,7 +3491,7 @@
   },
   {
     "name": "creator_property_set",
-    "description": "Set one property on a node or component the way the inspector does: path is a node key (position, active, name, ...) or __comps__.<index>.<property>; value is the JSON value; type is the Creator dump type (String, Number, Boolean, cc.Vec3, cc.Color, cc.SpriteFrame with value {uuid}, ...). Task-scoped, undoable, unsaved until creator_scene_save.",
+    "description": "Set one property on a node or component the way the inspector does: path is a node key (position, active, name, ...) or __comps__.<index>.<property>; value is the JSON value; type is the Creator dump type (String, Number, Boolean, cc.Vec3, cc.Color, cc.SpriteFrame with value {uuid}, ...). Task-scoped, undoable, unsaved until creator_scene_save. A value that is already there is not written (changed:false), because Creator marks the scene unsaved for any recording. After a write the value is read back: changed says whether it really changed, and warning says when it reads back different or when Creator answered success but nothing on the node changed, which is what a property the target does not have looks like. Reparenting or reordering goes through creator_node_move (paths parent and children are refused). An array property is set element by element, path ending in .<index>. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1238,15 +3514,21 @@
         "taskId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
         }
       },
       "required": [
         "uuid",
         "path",
         "value",
-        "type",
-        "taskId"
+        "type"
       ],
       "additionalProperties": false
     },
@@ -1259,19 +3541,24 @@
   },
   {
     "name": "creator_scene_save",
-    "description": "Save the open scene or prefab (scene save-scene). Task-scoped; reports if Creator left it dirty, for example when a prompt was cancelled.",
+    "description": "Save the open scene or prefab (scene save-scene). Task-scoped; reports if Creator left it dirty, for example when a prompt was cancelled. Refused when the file changed on disk during this editing session (a pull, another tool, a save in Creator), because saving would overwrite that. If a dirty tab has no edit baseline, both editing and saving require a previously verified clean file hash matching disk. Refreshing does not establish one. After extension reload an existing draft must be resolved in Creator. Refused without expectedScene when another tab was edited last in this task; with nothing to save it answers saved:false whatever tab is open. The result warns when unsaved edits from before were saved too, when that check was not possible, or when edits made here are gone. referenceCheck.status is notSaved, unchanged, skipped (with reason), or compared (total, truncated, comparedComponents and unmatchedComponents). Counts only cover local references on matched same-path components. clearedReferences lists references to nodes or components that the file held before the save and holds as null after it, as happens when a subtree they point into was made a prefab or the node was removed. unchanged:true means the file is byte for byte what it was. otherUnsaved lists other tabs with unsaved edits; Creator lists only the current one, so a scene under an open prefab never shows there. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "taskId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
         }
       },
-      "required": [
-        "taskId"
-      ],
+      "required": [],
       "additionalProperties": false
     },
     "annotations": {
@@ -1283,7 +3570,7 @@
   },
   {
     "name": "creator_scene_open",
-    "description": "Open a scene or prefab asset in the scene editor by url or uuid. Creator asks about unsaved changes itself; the result says whether it actually switched.",
+    "description": "Open a scene or prefab asset in the scene editor by url or uuid; the result says whether it actually switched, and alreadyOpen when it was the open one already and was left as it is. Refused while the current one has unsaved edits, because Creator would stop on a prompt for the person. Node uuids of a prefab change each time it is opened, so read the tree again afterwards.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1309,8 +3596,30 @@
     }
   },
   {
+    "name": "creator_scene_close",
+    "description": "Close the open prefab, going back to the scene under it, when it has no unsaved edits; refused otherwise, it never discards anything. Use before writing or deleting the file of an open prefab. A scene is never closed, Creator only closes prefab editing: the call is refused with nothing changed. Edit a scene with the scene tools, or open another scene before a whole-file write.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "creator_prefab_instantiate",
-    "description": "Instantiate a prefab asset (url or uuid) as a child of a node in the open scene or prefab, optionally renamed. Task-scoped, undoable, unsaved until creator_scene_save.",
+    "description": "Instantiate a prefab (db:// url or uuid) as a child of a node in the open scene or prefab, recorded as one undo step and confirmed to be a linked instance of that prefab. In a scene a UI prefab must go under a Canvas: any other parent is refused before anything happens. Task-scoped, unsaved until creator_scene_save. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1332,13 +3641,19 @@
         "taskId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
         }
       },
       "required": [
         "parent",
-        "prefab",
-        "taskId"
+        "prefab"
       ],
       "additionalProperties": false
     },
@@ -1350,7 +3665,95 @@
     }
   },
   {
+    "name": "creator_prefab_create",
+    "description": "Turn a node of the open scene or prefab into a new prefab asset; the node becomes its instance and takes the file's name. target is a db://assets .prefab that must not exist; it and its .meta is added to the given Git Desk task when outside it (with a taskId). The asset is written immediately and undo does not remove it; the change to the open scene or prefab still needs creator_scene_save. References from components outside the subtree to nodes or components inside it may be cleared by Creator at that save; the save lists them. Prefer this over writing prefab JSON with creator_asset_write. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "target": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1024
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
+        }
+      },
+      "required": [
+        "uuid",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "creator_prefab_instance",
+    "description": "Act on a prefab instance the way the inspector's prefab row does. action apply writes the instance's changes straight into its prefab asset (asset and .meta is added to the task when outside it (with a taskId), and it must have no unsaved edits); this affects every user of that prefab. action revert drops the instance's changes, and node uuids may change afterwards. action unlink turns the instance into plain nodes. apply and revert take any node of the instance and are judged by the instance root; unlink takes the instance root. A node of the prefab being edited belongs to no instance and is refused. Creator's flags do not say whether there is anything to apply, so the asset file tells: applied is false, with a warning, when it did not change. Task-scoped. taskId is optional; a target outside a given task is added to it and the reply says so (taskScopeExtended). Disk hash and unsaved-draft checks always apply.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "apply",
+            "revert",
+            "unlink"
+          ]
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional Git Desk task ID. When given, a target outside the task is added to it automatically (reply: taskScopeExtended); an unknown or stale task is refused."
+        },
+        "expectedScene": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Optional db:// url, project-relative path or uuid of the scene or prefab the edit is meant for; the call is refused when another one is open."
+        }
+      },
+      "required": [
+        "uuid",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "creator_screenshot",
+    "timeoutClass": "inspect",
     "description": "PNG screenshot of the Creator editor window, or of one open panel by name (scene, hierarchy, inspector, assets, console, ...). Saved under extensions/cocos-git-desk/.cache/captures and the file path is returned; read it with the Read tool. For the running game use browser_debug_screenshot.",
     "inputSchema": {
       "type": "object",
@@ -1400,7 +3803,7 @@
   },
   {
     "name": "creator_message",
-    "description": "Send one read-only Editor.Message.request to Creator and return the raw reply (JSON, truncated past 64 KB). Allowed: asset-db query-ready/query-uuid/query-path/query-url/query-asset-info/query-asset-meta/query-assets/query-asset-users/query-asset-mtime/refresh-asset/open-asset; scene query-is-ready/query-dirty/query-current-scene/multi-scene-query/query-node/query-node-tree/query-nodes-by-asset-uuid/query-component/query-components/query-classes/query-component-has-script; preview query-preview-url; project query-config; engine query-info/query-engine-info; assets twinkle. args is the positional argument list. Anything that writes is refused: use creator_asset_write, creator_node_*, creator_property_set.",
+    "description": "Send one read-only Editor.Message.request to Creator and return the raw reply (JSON, truncated past 64 KB). Allowed: asset-db query-ready/query-uuid/query-path/query-url/query-asset-info/query-asset-meta/query-assets/query-asset-users/query-asset-dependencies/query-asset-mtime; scene query-is-ready/query-dirty/query-current-scene/multi-scene-query/query-node/query-node-tree/query-nodes-by-asset-uuid/query-nodes-miss-assets/query-component/query-components/query-classes/query-component-has-script; preview query-preview-url; project query-config; engine query-info/query-engine-info; assets twinkle. args is the positional argument list. Anything that writes is refused: use creator_asset_write, creator_node_*, creator_property_set. Opening and refreshing are not queries either: use creator_asset_open, creator_scene_open, creator_assets_refresh.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1461,7 +3864,7 @@
   },
   {
     "name": "creator_prefab_diff",
-    "description": "Semantic difference of a .prefab or .scene between two versions: nodes added/removed/moved/renamed (paired by path, then by scene node id or prefab fileId), components added/removed per node, property changes with __id__ references shown as node paths or component names and __uuid__ references as asset urls, prefab instance overrides flattened, and asset reference counts that changed. left defaults to HEAD, right to worktree; both accept worktree, index or any Git revision. Use it to review prefab changes before committing instead of reading raw JSON.",
+    "description": "Semantic difference of a .prefab or .scene between two versions: nodes added/removed/moved/renamed (paired by path, then by scene node id or prefab fileId), components added/removed per node, property changes with __id__ references shown as node paths or component names and __uuid__ references as asset urls, prefab instance overrides flattened, and asset reference counts that changed. left defaults to HEAD, right to worktree; both accept worktree, index or any Git revision. Use it to review prefab changes before committing instead of reading raw JSON. For a file inside a submodule, a commit given as left or right is a commit of that submodule.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1495,6 +3898,127 @@
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "git_desk_build_provenance",
+    "description": "Inspect native-build-provenance.json beside a local IPA, APK or AAB. Optionally verify artifact hashes or look up a commit in the recorded Git history using local objects only. Missing or incomplete evidence remains unknown. A history match alone cannot prove which code was compiled or executed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "packageDir": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Local native archive directory, absolute or relative to the project. The directory must contain native-build-provenance.json."
+        },
+        "verifyArtifacts": {
+          "type": "boolean",
+          "default": false,
+          "description": "Check the file inventory, sizes and SHA-256 digests against the receipt."
+        },
+        "fixCommit": {
+          "type": "string",
+          "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$",
+          "description": "Full commit SHA for a read-only ancestry query. Missing local objects yield unknown."
+        },
+        "repo": {
+          "type": "string",
+          "default": ".",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Repository path relative to the active project, e.g. assets/shared. Requires fixCommit."
+        }
+      },
+      "required": [
+        "packageDir"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "creator_environment_diagnose",
+    "description": "Compare the current MCP adapter, project files and installed extension with the running Creator instance. Reports enabled tool groups, local Git state and optional submodule revisions. Works offline with partial results. Does not fetch, launch Creator, reload extensions or enable observers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "includeGit": {
+          "type": "boolean",
+          "default": true
+        },
+        "includeSubmoduleVersions": {
+          "type": "boolean",
+          "default": false,
+          "description": "With includeGit enabled, compare each immediate parent's committed gitlink, its staged pointer and the nested checkout without fetching or switching revisions. Returns coverage gaps."
+        },
+        "expectedHead": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "expectedCatalogueSha256": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "creator_asset_trace",
+    "description": "Trace one asset to direct serialized dependencies, component scripts, event bindings, incoming references and code/language text locations. Requires exactly one uuid/url/path. Bounded read only; reports unresolved references and scan limits. It does not prove an event handler ran.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "nodePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 30
+        },
+        "includeUsers": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
       "openWorldHint": false
     }
   }

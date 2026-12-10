@@ -9,7 +9,7 @@ function load(t,windows){
  const stubs={'./git':{GitDesk:class{task(){return undefined;}}},'./contexts':{WorkspaceContexts:class{constructor(){this.worktrees={ready:Promise.resolve()};}running(){return false;}}},'./mcp-bridge':{startMcpBridge:async(cache,root,handle,handler)=>{debug=handler;return {close:async()=>{}};}},electron:{BrowserWindow:{getAllWindows:()=>windows},session:{fromPartition:()=>({})},webContents:{fromId:()=>null}}};
  vm.runInNewContext(fs.readFileSync(filename,'utf8'),{exports,__dirname:extensionDist(t),console:Object.assign(Object.create(console),{info(){},warn(){},error(){},log(){}}),process,Buffer,URL,setTimeout,clearTimeout,setInterval,clearInterval,
   require:Object.assign(name=>name in stubs?stubs[name]:req(name),{cache:req.cache}),
-  Editor:{Project:{path:project},Panel:{has:async()=>false},Message:{broadcast(){},request:async()=>undefined}}});
+  Editor:{Project:{path:project},Panel:{has:async()=>false},Message:{addBroadcastListener(){},removeBroadcastListener(){},broadcast(){},request:async()=>undefined}}});
  exports.load();t.after(()=>exports.unload());
  return {call:async(name,args)=>{await new Promise(resolve=>setImmediate(resolve));return debug(name,args);},project};
 }

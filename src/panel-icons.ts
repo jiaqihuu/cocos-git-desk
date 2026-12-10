@@ -105,8 +105,8 @@ const actions: Record<string, Icon> = {
     'conflict-resolve': 'resolved', 'line-action': 'stage', 'lines-all': 'select', 'lines-clear': 'deselect', 'line-discard': 'discard',
     'file-compare-show': 'compare', 'file-compare-clear': 'deselect', 'file-compare-worktree': 'disk', 'file-compare-index': 'index',
     'file-compare-open-left': 'leftOpen', 'file-compare-open-right': 'rightOpen', 'compact-commit-toggle': 'commit', 'toggle-log': 'log',
-    'file-menu-submodule': 'network', stage: 'stage', unstage: 'unstage', 'discard-files': 'discard', 'stash-selected': 'stash',
-    'file-menu-restore': 'restoreFile', 'file-menu-open': 'open', 'file-menu-reveal': 'locate', 'file-history': 'history', 'file-menu-copy': 'copy',
+    'file-menu-submodule': 'network', stage: 'stage', unstage: 'unstage', 'discard-files': 'discard', 'file-menu-delete': 'trash', 'stash-selected': 'stash',
+    'file-menu-restore': 'restoreFile', 'file-menu-open': 'open', 'file-menu-reveal': 'locate', 'file-menu-folder': 'folder', 'file-history': 'history', 'file-menu-copy': 'copy',
     'file-menu-worktree-compare': 'disk', 'file-menu-index-compare': 'index', 'file-menu-left': 'base', 'file-menu-right': 'target',
     'plan-amend-edit': 'rename', cancel: 'cancel', confirm: 'check', 'amend-cancel': 'cancel', 'amend-preview': 'amend',
 };
@@ -119,9 +119,10 @@ const summaries: Record<string, [Icon, string]> = {
     '.repo-details > summary': ['settings', 'panel.icons.summary.repoDetails'],
     '.tag-create > summary': ['tagPlus', 'panel.icons.summary.tagCreate'],
 };
-const destructive = new Set(['fork-reset-preferred', 'fork-reset-dev', 'tag-delete', 'delete-branch', 'stash-drop', 'discard-files', 'line-discard', 'merge-abort-preview']);
+const destructive = new Set(['fork-reset-preferred', 'fork-reset-dev', 'tag-delete', 'delete-branch', 'stash-drop', 'discard-files', 'file-menu-delete', 'line-discard', 'merge-abort-preview']);
 // Element ids with a fixed tooltip: `panel.icons.<id>.name` (optional, falls back to the label) and `panel.icons.<id>.note`.
 const hinted = new Set([
+    'file-menu-delete', 'file-menu-folder',
     'fork-smart-git', 'fork-reset-preferred', 'fork-reset-dev', 'update-all', 'fetch', 'pull',
     'push', 'refresh', 'scope-reviews-open', 'project-update-open', 'auto-fetch-toggle', 'fetch-all',
     'sync', 'lfs', 'switch', 'new-branch', 'checkout-remote', 'manage-branches',
@@ -171,7 +172,7 @@ function decorate(element: HTMLElement, icon: Icon, fallback?: string): void {
     if (hint?.[0] && loadingLabels().some(text => label.includes(text))) name += t('panel.icons.loadingSuffix');
     if (element.id === 'sync-outgoing' || element.id === 'sync-incoming') name += t('panel.icons.count', { count: normalize(label.split('·')[1] || t('panel.unavailable')) });
     let note = normalize(contextual ? detail : hint ? hint[1] : detail);
-    if (element.id === 'project-update-open' && detail) note = detail.split('\n').map(normalize).filter(Boolean).join('\n');
+    if (['project-update-open', 'update-all'].includes(element.id) && detail) note = detail.split('\n').map(normalize).filter(Boolean).join('\n');
     // While a draft button waits for its second click, its note drops the "asks again" part.
     if ((element.id === 'draft-clear' || element.id === 'draft-reload') && !contextual && confirmLabels().includes(label)) note = normalize(t('panel.icons.' + element.id + '.confirming'));
     if (note === name) note = '';
@@ -188,7 +189,7 @@ function decorate(element: HTMLElement, icon: Icon, fallback?: string): void {
     const path = element.ownerDocument.createElementNS(svg.namespaceURI, 'path');
     path.setAttribute('d', shapes[icon]); svg.append(path);
     const text = element.ownerDocument.createElement('span');
-    text.className = element.id === 'working-tab' || element.id === 'history-tab' ? 'action-label' : 'action-label visually-hidden'; text.textContent = label;
+    text.className = ['working-tab', 'history-tab', 'update-all'].includes(element.id) ? 'action-label' : 'action-label visually-hidden'; text.textContent = label;
     element.replaceChildren(svg, text);
     element.dataset.actionIcon = icon;
 }

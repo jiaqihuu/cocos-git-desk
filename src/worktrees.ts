@@ -32,7 +32,9 @@ export class WorktreeRegistry {
             const file = path.join(this.cache, 'worktree-task.json'), stat = await fs.lstat(file);
             if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32768) throw new MessageError('agent.worktreeTaskRecordInvalid');
             const saved = JSON.parse(await fs.readFile(file, 'utf8'));
-            if (saved.project !== this.source.project || !saved.task || typeof saved.task.id !== 'string' || typeof saved.task.log !== 'string' || !['running','success','failed'].includes(saved.task.status)) throw new MessageError('agent.worktreeTaskRecordCorrupt');
+            // Copies of a project can include a task belonging to the original checkout.
+            if (typeof saved?.project === 'string' && saved.project !== this.source.project) return;
+            if (saved?.project !== this.source.project || !saved.task || typeof saved.task.id !== 'string' || typeof saved.task.log !== 'string' || !['running','success','failed'].includes(saved.task.status)) throw new MessageError('agent.worktreeTaskRecordCorrupt');
             this.task = saved.task;
             if (this.task!.status === 'running') { this.task!.status = 'failed'; this.task!.finishedAt = new Date().toISOString(); this.task!.log += t('agent.worktreeInterruptedLog'); await this.persistTask(); }
         } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }

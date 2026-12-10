@@ -1,22 +1,19 @@
-Git Desk 是 Cocos Creator 3.8 的编辑器扩展：在编辑器里管理项目与子模块的 Git，并通过受限的 MCP 让 AI 客户端（Claude Code、Codex 或任意 stdio MCP 客户端）安全地使用 Git、编辑器和运行中的预览。免费开源，MIT 许可。
+Git Desk 把项目主仓库和子模块放在同一个 Git 面板里。在 Cocos Creator 里就能查看差异、逐行暂存、提交和推送。扩展免费开源，采用 MIT 许可。
 
-## 主要功能
+## 选择安装包
 
-- **Git 面板**：主仓库与递归子模块的改动、逐行暂存、历史、Blame、分支、标签、Stash、远端、合并与冲突处理、LFS；提交前检查资源与 `.meta` 是否成对、uuid 是否重复。
-- **AI 用的 MCP（77 个工具）**：Git、编辑器、运行时检查器、项目桥四组。所有写操作都要先建任务范围，再用一次性令牌执行；没有任意代码执行，编辑器消息只开放只读白名单。
-- **Prefab／场景语义差异**：按节点、组件、属性和资源引用列出两版之间的变化，而不是 JSON 行差异。
-- **调试预览与运行时检查器**：在内嵌预览里查看运行中游戏的节点树和组件属性，停靠在原生层级管理器与属性检查器旁；点击画面选中节点，修改属性可撤销，DrawCall 分析，布局与设计稿逐元素对照。
-- **多语言 key 审计**：找出改动新增的 key，检查各语言兜底文件和占位符，生成上传后台用的 CSV。
+- **Creator 2.4.15** 支持 Git 面板和 Git MCP。把 2.x 包解压到项目的 `packages/cocos-git-desk/`，重启编辑器，在「扩展」菜单打开 Git Desk。
+- **Creator 3.8.x** 还提供资源与场景工具、调试预览和运行时检查器。把 3.x 包解压到项目的 `extensions/cocos-git-desk/`，从「扩展管理器 → 项目」启用。快捷键为 macOS 的 `⌘⌥G` 或 Windows 的 `Ctrl+Alt+G`。
 
-## 安装
+## Git 工作流
 
-1. 下载后解压到项目的 `extensions/cocos-git-desk`。
-2. 在 Creator「扩展 → 扩展管理器 → 项目」启用 Git Desk，按 `⌘⌥G`（Windows `Ctrl+Alt+G`）打开面板。
-3. AI 客户端的配置见仓库里的 `templates/` 与 README。
+- 查看工作区、暂存区、提交历史、分支、标签、Stash、远端和 LFS 文件，检查资源和 `.meta` 的对应关系。
+- 选择文件提交时保留其他已暂存内容。推送前可核对待推提交，远端有新提交时可预览同步方案。
+- 多仓库更新会显示各仓库的结果。可预检本地改动与远端更新的冲突，查看备份、恢复提示和子模块指针。
+- 通过随包的 Python 适配器接入 Claude Code、Codex 等 stdio MCP 客户端。支持任务范围检查、操作预览和敏感操作确认。
 
-运行需要本机 Git 与 Python 3.9+；LFS 项目另需 Git LFS。不需要 Node.js 或 npm。界面支持中文和英文。
+## 使用环境
 
-## 说明
+需要本机 Git，使用 MCP 或项目更新流程需要 Python 3.9 及以上版本。使用 LFS 的项目还需安装 Git LFS。安装包已包含编译产物。已在 macOS 的 Creator 2.4.15 和 3.8.8 上实测。
 
-- 测试套件在 macOS、Linux、Windows 上运行；编辑器内在 macOS 的 Creator 3.8.8 上实际使用过。
-- 源码、文档与问题反馈：https://github.com/jiaqihuu/cocos-git-desk
+[源码、文档和问题反馈](https://github.com/jiaqihuu/cocos-git-desk)

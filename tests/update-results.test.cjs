@@ -81,3 +81,26 @@ test('project preflight abort preserves real failures and marks only queued repo
     const result=desk.task();assert.equal(result.recovery,'repreview');assert.ok(result.repositories.every(row=>row.status==='skipped'&&row.phase==='未执行'));
     const saved=new UpdateResultStore(cache,path.join(cache,'project')).read();assert.equal(saved.recovery,'repreview');
 });
+
+test('a diverged repository report survives saving; a malformed or oversized report is rejected', t => {
+    const cache = folder(t), store = new UpdateResultStore(cache, path.join(cache, 'project'));
+    const value = task(); value.repositories[0] = { ...value.repositories[0], phase: '已去重同步', report: '已跳过 13 个与上游等价的提交\n- abc 修复 #3774' };
+    assert.equal(store.save(value), true);
+    assert.equal(store.read().repositories[0].report, value.repositories[0].report);
+    const warn = console.warn; console.warn = () => {};
+    try {
+        for (const report of [42, 'x'.repeat(8001)]) {
+            const bad = task(); bad.repositories[0] = { ...bad.repositories[0], report };
+            assert.equal(store.save(bad), false);
+        }
+    } finally { console.warn = warn; }
+});
+
+test('reopening recovery rows preserves the exact stash and merge target', t => {
+    const cache=folder(t), project=path.join(cache,'project'), value=task('failed');
+    const row=value.repositories[0];
+    row.stashOid='1'.repeat(40);
+    row.mergeAlternative={head:'2'.repeat(40),upstream:'3'.repeat(40),trackingRef:'refs/remotes/origin/dev'};
+    assert.equal(new UpdateResultStore(cache,project).save(value),true);
+    assert.deepEqual(new UpdateResultStore(cache,project).read().repositories[0],row);
+});

@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-10
+
+### Added
+
+- Separate packages for Creator 2.4.15 and 3.8.x. Creator 2 gets the Git panel, asset refresh and 17 Git MCP tools through its package IPC.
+- Selected-file commits preserve unrelated staged changes. Push previews list outgoing commits and can show a synchronization plan when the remote has advanced.
+- Cherry-pick, rebase, submodule conflict choices, project update preflight, per-repository recovery details and task baselines that can be rebased.
+- Creator 3 adds asset tracing, scene and prefab tools, preview sessions, screenshots, evidence checkpoints, scenario runs and diagnostics for the live MCP session.
+
+### Changed
+
+- MCP uses the common tool group by default. Set `GIT_DESK_TOOLSETS=all` for the full installed catalogue. Agent IPC remains at protocol 1.
+- Regular Git plans last one hour. The default review policy remains `strict`. The optional `tiered` and `warn` modes let projects tune checks for pre-existing edits.
+- The local CLI is read-only. The installed adapter can use Node.js for restricted Git operations when Creator is unavailable.
+
 ## [0.2.3] — 2026-10-29
 
 ### Fixed
@@ -156,7 +171,8 @@ Last version developed inside the private project; summarised from the Chinese c
 ### Added
 - First standalone package: recursive repository discovery, working tree and index diffs with image comparison, LFS object reads, file staging with related `.meta` expansion, commit/push/fetch, fast-forward update, branch creation and switching, submodule sync, previewed writes with two-minute expiry, Agent IPC protocol v1 (`details(repo, {kind: 'agent', protocol: 1, ...})`).
 
-[Unreleased]: https://github.com/jiaqihuu/cocos-git-desk/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/jiaqihuu/cocos-git-desk/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jiaqihuu/cocos-git-desk/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/jiaqihuu/cocos-git-desk/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/jiaqihuu/cocos-git-desk/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/jiaqihuu/cocos-git-desk/compare/v0.2.0...v0.2.1
